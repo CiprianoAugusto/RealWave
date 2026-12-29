@@ -1,16 +1,16 @@
 class RealWaveDataClient {
   constructor(connection,bridge){this.connection=connection;this.bridge=bridge;this.status={online:false};this.overlay={};this.feed=null;this.listeners=new Set();this.profiles=new Map();this.scan=null;this.scanProgress='';this.lastOverlayAt=0;this.lastFeedAt=0;this.currentListen=null;this.listenOutbox=new Map();this.listenSessions=new Map();this.listenWriting=false;this.completedListeningItems=new Set();this.listenPersist=Promise.resolve();this.destroyed=false;}
   async request(path,{method='GET',body,timeout=20000}={}){
-    if(this.status.settings?.activityPaused&&!['/v1/status','/v1/settings','/v1/history','/v1/recommendations/history','/v1/artwork','/v1/graph?','/v1/graph/neighbors?','/v1/graph/job?','/v1/genre/artists?','/v1/library/status','/v1/library/overlay','/v1/taste?','/v1/curator/profile?','/v1/preferences','/v1/targets','/v1/listening'].some(p=>path.startsWith(p)))throw Error('RealWave pausado. Reative a atividade nas configurações.');
-    if(!this.connection)throw Error('O serviço RealWave Data ainda não foi instalado.');
+    if(this.status.settings?.activityPaused&&!['/v1/status','/v1/settings','/v1/history','/v1/recommendations/history','/v1/artwork','/v1/graph?','/v1/graph/neighbors?','/v1/graph/job?','/v1/genre/artists?','/v1/library/status','/v1/library/overlay','/v1/taste?','/v1/curator/profile?','/v1/preferences','/v1/targets','/v1/listening'].some(p=>path.startsWith(p)))throw Error(rwText("RealWave paused. Resume activity in Settings."));
+    if(!this.connection)throw Error(rwText("RealWave Data is not installed yet."));
     const response=await fetch('http://127.0.0.1:'+this.connection.port+path,{method,headers:{'Content-Type':'application/json','X-RealWave-Token':this.connection.token},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(timeout)});
-    const data=await response.json();if(!response.ok)throw Error(data.error||'Falha no serviço local RealWave.');return data;
+    const data=await response.json();if(!response.ok)throw Error(data.error||rwText("The local RealWave service failed."));return data;
   }
   onChange(fn){this.listeners.add(fn);return()=>this.listeners.delete(fn);}
   changed(){for(const fn of this.listeners)fn(this);}
   async connect(){
     this.accountId=(await this.bridge.call('state')).value.user?.id;
-    try{const cached=await RealWaveViewCache.read(this.accountId,'feed-v9');if(cached){this.feed=cached;this.changed();}}catch{}
+    try{const cached=await RealWaveViewCache.read(this.accountId,'feed-v10');if(cached){this.feed=cached;this.changed();}}catch{}
     try{const saved=await RealWaveViewCache.read(this.accountId,'overlay-v8');if(saved){this.overlay=saved.artists;this.overlayRevision=saved.revision;this.changed();}}catch{}
     const saved=await RealWaveViewCache.read(this.accountId,'listening-outbox-v1').catch(()=>null);for(const e of saved?.events||[])if(e.accountId===this.accountId){this.listenOutbox.set(e.id,e);this.listenSessions.set(e.id,e);}this.drainListens();
     this.unsubscribe=this.bridge.onEvent(e=>{if(e.type==='playback')this.observe(e.state);if(e.type==='progress'&&this.scan&&this.scanStage==='native'){this.scanProgress=e.message;this.changed();}});
@@ -67,7 +67,7 @@ class RealWaveDataClient {
       const feed=await this.request(force?'/v1/discover/refresh':'/v1/discover?accountId='+encodeURIComponent(this.accountId),force?{method:'POST',body:{accountId:this.accountId},timeout:90000}:{timeout:60000});
       if(this.destroyed||this.discovery!==work)return this.feed;
       if(feed.id!==this.feed?.id||feed.nextRefreshAt!==this.feed?.nextRefreshAt||feed.playlistRevision!==this.feed?.playlistRevision)
-        RealWaveViewCache.append(this.accountId,'feed-v9',feed).catch(()=>{});
+        RealWaveViewCache.append(this.accountId,'feed-v10',feed).catch(()=>{});
       this.feed=feed;this.lastPublication=this.status.curatorPublicationId;this.lastFeedAt=Date.now();this.changed();return feed;
     };
     const work=request();this.discovery=work;this.forcing=force;
@@ -75,32 +75,32 @@ class RealWaveDataClient {
   }
   async profile(id){let previous=this.profiles.get(id);if(!previous){try{previous=await RealWaveViewCache.read(this.accountId,'artist:'+id);if(previous)this.profiles.set(id,previous);}catch{}}if(previous&&previous.revision===this.overlayRevision&&Date.now()-previous.at<86400000)return previous.value;try{const value=await this.request('/v1/artist?id='+encodeURIComponent(id)+'&accountId='+encodeURIComponent(this.accountId));const saved={value,at:Date.now(),revision:this.overlayRevision};this.profiles.set(id,saved);RealWaveViewCache.append(this.accountId,'artist:'+id,saved).catch(()=>{});return value;}catch(e){if(previous)return previous.value;throw e;}}
   async sync(options={}){
-    if(this.status.settings?.activityPaused)throw Error('RealWave pausado. Reative a atividade nas configurações.');
+    if(this.status.settings?.activityPaused)throw Error(rwText("RealWave paused. Resume activity in Settings."));
     if(this.scan)return this.scan;
     this.scan=(async()=>{
-      this.scanStage='native';this.scanProgress='Verificando alterações na biblioteca…';this.changed();
+      this.scanStage='native';this.scanProgress=rwText("Checking for library changes…");this.changed();
       const synced=await this.bridge.call('sync');if(!synced.ok)throw Object.assign(Error(synced.error),{retryAt:synced.retryAt});
-      if(this.destroyed)throw Error('RealWave fechado.');
-      this.scanStage='import';this.scanProgress='Comparando com os dados salvos…';this.changed();const state=synced.value;this.accountId=state.user.id;
+      if(this.destroyed)throw Error(rwText("RealWave closed."));
+      this.scanStage='import';this.scanProgress=rwText("Comparing saved data…");this.changed();const state=synced.value;this.accountId=state.user.id;
       const tracks=(state.libraryIds||state.likedIds).map(id=>state.tracks[id]).filter(Boolean),artists=Object.values(state.artists).filter(a=>a.followed);
       const plan=await this.request('/v1/library/check',{method:'POST',timeout:120000,body:{snapshot:{user:state.user,artists,albums:state.albums,likedIds:state.likedIds,tracks,playlists:state.playlists},options}});
       this.lastFollowCheck=Date.now();
-      if(plan.complete){this.libraryStatus={...this.libraryStatus,checkedAt:plan.checkedAt,summary:plan};this.scanProgress='Biblioteca salva e atualizada. Nenhuma alteração encontrada.';await this.refresh();return plan;}
+      if(plan.complete){this.libraryStatus={...this.libraryStatus,checkedAt:plan.checkedAt,summary:plan};this.scanProgress=rwText("Library up to date. No changes found.");await this.refresh();return plan;}
       const changed=new Set(plan.trackIds),batchTracks=tracks.filter(t=>changed.has(t.id)),liked=new Set(state.likedIds||[]);
-      for(let offset=0;offset<batchTracks.length;offset+=400){const batch=batchTracks.slice(offset,offset+400);this.scanProgress='Salvando alterações em músicas · '+Math.min(offset+batch.length,batchTracks.length)+' de '+batchTracks.length;this.changed();await this.request('/v1/import/tracks',{method:'POST',timeout:60000,body:{syncId:plan.syncId,tracks:batch,likedIds:batch.filter(t=>liked.has(t.id)).map(t=>t.id)}});}
+      for(let offset=0;offset<batchTracks.length;offset+=400){const batch=batchTracks.slice(offset,offset+400);this.scanProgress=(''+rwText("Saving song changes")+' · ')+Math.min(offset+batch.length,batchTracks.length)+' de '+batchTracks.length;this.changed();await this.request('/v1/import/tracks',{method:'POST',timeout:60000,body:{syncId:plan.syncId,tracks:batch,likedIds:batch.filter(t=>liked.has(t.id)).map(t=>t.id)}});}
       for(const [i,p] of plan.playlists.entries()){
-        if(this.destroyed||this.status.settings?.activityPaused)throw Error('Verificação interrompida. As pendências serão retomadas.');
-        this.scanProgress=(plan.resumed?'Retomando':'Atualizando')+' playlist '+(i+1)+' de '+plan.playlists.length+' · '+(p.name||'Playlist indisponível');this.changed();
+        if(this.destroyed||this.status.settings?.activityPaused)throw Error(rwText("Check interrupted. Pending tasks will resume."));
+        this.scanProgress=(plan.resumed?rwText("Resuming"):rwText("Updating"))+' playlist '+(i+1)+' de '+plan.playlists.length+' · '+(p.name||rwText("Playlist unavailable"));this.changed();
         const response=await this.bridge.call('scanPlaylist',{id:p.id,scanId:plan.syncId});
         if(!response.ok){
           if(response.status===429||this.status.settings?.activityPaused)throw Object.assign(Error(response.error),{retryAt:response.retryAt});
           await this.request('/v1/library/failed',{method:'POST',body:{syncId:plan.syncId,playlistId:p.id,error:response.error}});continue;}
         await this.request('/v1/import/playlist',{method:'POST',timeout:60000,body:{syncId:plan.syncId,...response.value}});
       }
-      await this.bridge.call('finishScan');this.scanProgress='Concluindo as alterações…';this.changed();
+      await this.bridge.call('finishScan');this.scanProgress=rwText("Finishing changes…");this.changed();
       this.libraryStatus=await this.request('/v1/library/finish',{method:'POST',timeout:120000,body:{syncId:plan.syncId}});
-      const unavailable=this.libraryStatus.playlists?.filter(p=>p.state==='unavailable').length||0;this.scanProgress='Biblioteca salva e atualizada.'+(unavailable?' '+unavailable+' playlists indisponíveis no Spotify; as demais estão concluídas.':'');
-      this.lastOverlayAt=0;await this.refresh();return this.libraryStatus;
+      const unavailable=this.libraryStatus.playlists?.filter(p=>p.state==='unavailable').length||0;this.scanProgress=rwText("Library saved and up to date.")+(unavailable?' '+unavailable+(' '+rwText("playlists unavailable on Spotify. The others are complete.")+''):'');
+      this.lastOverlayAt=0;await this.refresh();if(this.feed&&!this.feed.curationPending&&!this.feed.weeklyMix?.length)await this.discover(true);return this.libraryStatus;
     })();try{return await this.scan;}finally{this.scan=null;this.scanStage=null;this.changed();}
   }
   persistListens(){const account=this.accountId,value={events:[...this.listenOutbox.values()]};this.listenPersist=this.listenPersist.catch(()=>{}).then(()=>RealWaveViewCache.append(account,'listening-outbox-v1',value));return this.listenPersist;}

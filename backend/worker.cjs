@@ -1,4 +1,6 @@
 'use strict';
+const rwText=require('../lib/language.cjs');
+
 const {parse}=require('./database.cjs');
 const {DAY}=require('./providers.cjs');
 class Worker {
@@ -14,7 +16,7 @@ class Worker {
       ) UPDATE jobs SET status='coalesced',finished_at=? WHERE id IN (SELECT id FROM ranked WHERE position>1)`,this.now());
     });
   }
-  start(){this.consolidate();for(const job of this.db.all("SELECT id FROM jobs WHERE status='error' AND last_error IN ('Fonte pediu uma pausa.','Fonte em pausa.')")){this.db.logJob(job.id,'resumed','Pausa da fonte preservada; a tarefa pode continuar.');this.db.run("UPDATE jobs SET status='retry',attempts=0 WHERE id=?",job.id);}this.timer=setInterval(()=>this.tick(),1000);this.timer.unref?.();this.tick();}
+  start(){this.consolidate();for(const job of this.db.all("SELECT id FROM jobs WHERE status='error' AND last_error IN ('Fonte pediu uma pausa.','Fonte em pausa.','Source paused.')")){this.db.logJob(job.id,'resumed',rwText("Source pause respected. The task can resume."));this.db.run("UPDATE jobs SET status='retry',attempts=0 WHERE id=?",job.id);}this.timer=setInterval(()=>this.tick(),1000);this.timer.unref?.();this.tick();}
   async tick(){if(this.stopped||this.providers.settings().activityPaused)return;for(const source of ['musicbrainz','audiodb','listenbrainz','labs']){if(this.busy.has(source))continue;const state=this.db.get('SELECT * FROM provider_state WHERE source=?',source);if(state?.pause_until>this.now())continue;const job=this.db.get("SELECT * FROM jobs INDEXED BY jobs_order WHERE source=? AND status IN ('pending','retry') AND attempts<6 AND run_after<=? ORDER BY priority,created_at LIMIT 1",source,this.now());if(job)this.run(job);}}
   async run(job){
     this.busy.add(job.source);this.db.run("UPDATE jobs SET status='running',attempts=attempts+1 WHERE id=?",job.id);this.db.logJob(job.id,'started');
@@ -38,6 +40,10 @@ class Worker {
       const model=require('./recommend.cjs').buildModel(this.db,account.id,this.now()),genres=new Map(model.weights);
       // A listen can come from outside the library. Give missing metadata a
       // bounded place in the existing queue, with the same source limits.
+      for(const [id] of [...model.tasteProfile.seeds].sort((a,b)=>b[1].weight-a[1].weight).slice(0,100)){
+        const candidate=model.byId.get(id);
+        if(candidate?.mbid&&!model.followed.has(id))this.providers.queueAudience(candidate,12);
+      }
       const missing=[...model.lastPlayed].filter(([id,at])=>at>=this.now()-90*DAY&&!model.genres.get(id)?.length)
         .sort((a,b)=>b[1]-a[1]);
       for(const [id] of missing.slice(0,60)){

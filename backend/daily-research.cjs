@@ -1,4 +1,6 @@
 'use strict';
+const rwText=require('../lib/language.cjs');
+
 const {parse,json,norm}=require('./database.cjs'),E=require('./editorial-sources.cjs');
 const KIND='dailyResearch',REVISION='release-anniversaries-2';
 const dayKey=now=>new Date(now).toLocaleDateString('en-CA');
@@ -25,11 +27,11 @@ function validate(output,input,citations){
 }
 function researchContext(db,account,input,model){
  const {genres,genreSupport,countries,preferences,previousProfile}=input.profile;
- return {kind:KIND,entity:input.entity,today:input.today,researchVersion:REVISION,section:'Aniversários de lançamento',researchDate:input.entity,profile:{genres,genreSupport:genreSupport.slice(0,30),countries:countries.slice(0,12),preferences,previousProfile},
+ return {kind:KIND,entity:input.entity,today:input.today,researchVersion:REVISION,section:rwText("Release anniversaries"),researchDate:input.entity,profile:{genres,genreSupport:genreSupport.slice(0,30),countries:countries.slice(0,12),preferences,previousProfile},
   followedArtistNames:model.library.map(a=>a.name),
   // These are search leads, not verified release-date claims.
   libraryLeads:db.all("SELECT a.name,a.release_date,r.name artist FROM albums a JOIN artists r ON r.id=a.artist_id WHERE a.primary_type='album' AND length(a.release_date)=10 AND substr(a.release_date,6)=? AND a.release_date<?",input.entity.slice(5),input.entity).filter(a=>model.library.some(r=>r.name===a.artist)).slice(0,60),
-  researchInstruction:'Pesquise álbuns lançados no mesmo dia e mês de researchDate, em anos anteriores. A lista completa de artistas seguidos ajuda a encontrar aniversários que o retrato resumido não inclui. Misture redescoberta de favoritos com descobertas próximas, sem exigir artistas desconhecidos. Verifique lançamentos originais por território; a data de uma reedição digital não substitui a data histórica.'};
+  researchInstruction:"Find albums originally released on the same month and day as researchDate in previous years. Use the full followed artist list. Include favorites and nearby discoveries. Verify original dates by territory and exclude reissue dates."};
 }
 function queue(curator,account){return curator.queue(account,KIND,dayKey(curator.now()),null,2,REVISION);}
 function saved(db,account,day){return parse(db.get('SELECT payload FROM curator_daily_editions WHERE account_id=? AND day=? AND revision=?',account,day,REVISION)?.payload);}

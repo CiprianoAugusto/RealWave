@@ -1,4 +1,6 @@
 'use strict';
+const rwText=require('../lib/language.cjs');
+
 const {Worker}=require('node:worker_threads'),{randomUUID,createHash}=require('node:crypto'),path=require('node:path');
 class GraphService {
   constructor(db,{file,compute,now=()=>Date.now(),timeout=60000}={}){
@@ -6,7 +8,7 @@ class GraphService {
     db.db.exec(`CREATE TABLE IF NOT EXISTS graph_snapshots(id INTEGER PRIMARY KEY AUTOINCREMENT,account_id TEXT NOT NULL,cache_key TEXT NOT NULL,created_at INTEGER NOT NULL,payload TEXT NOT NULL);CREATE INDEX IF NOT EXISTS graph_snapshots_lookup ON graph_snapshots(account_id,cache_key,id DESC);`);
   }
   request(account,options={},force=false){
-    if(!this.db.get('SELECT id FROM accounts WHERE id=?',account))throw Error('Biblioteca não encontrada.');
+    if(!this.db.get('SELECT id FROM accounts WHERE id=?',account))throw Error(rwText("Library not found."));
     const focus=String(options.focus||'').slice(0,200),a=focus?this.db.get('SELECT id FROM artists WHERE id=? OR spotify_id=? LIMIT 1',focus,focus):null;
     const opts={focus:a?.id||focus,limit:Math.max(1,Math.min(60,Number(options.limit)||20)),genre:String(options.genre||'').slice(0,100),country:String(options.country||'').slice(0,100),unheard:!!options.unheard};
     const links=this.db.get('SELECT MAX(rowid) n FROM similarities WHERE artist_id=?',opts.focus)?.n||0;
@@ -16,12 +18,12 @@ class GraphService {
     if(old&&!force&&!this.pending.has(key)&&this.now()-old.created_at<6*3600000)return {...JSON.parse(old.payload),cached:true,cachedAt:old.created_at,pending:false};
     let id=this.pending.get(key);
     if(!id){
-      if(this.queue.length>=8)throw Error('O mapa está preparando outras conexões. Tente novamente em instantes.');
+      if(this.queue.length>=8)throw Error(rwText("The map is preparing more connections. Try again shortly."));
       id=randomUUID();const job={id,key,account,opts,status:'pending',createdAt:this.now()};this.jobs.set(id,job);this.pending.set(key,id);this.queue.push(job);setImmediate(()=>this.tick());
     }
-    return {...(old?JSON.parse(old.payload):{}),cached:!!old,cachedAt:old?.created_at||null,pending:true,jobId:id,stage:'Preparando conexões do artista…'};
+    return {...(old?JSON.parse(old.payload):{}),cached:!!old,cachedAt:old?.created_at||null,pending:true,jobId:id,stage:rwText("Preparing artist connections…")};
   }
-  status(account,id){const job=this.jobs.get(id);if(!job||job.account!==account)throw Error('Busca não encontrada. Reabra o mapa para retomar.');return {jobId:job.id,status:job.status,pending:['pending','running'].includes(job.status),stage:job.status==='pending'?'Aguardando a busca anterior…':'Relacionando gêneros, épocas e artistas…',...(job.result?{data:job.result}:{}),...(job.error?{error:job.error}:{})};}
+  status(account,id){const job=this.jobs.get(id);if(!job||job.account!==account)throw Error(rwText("Search not found. Reopen the map to resume."));return {jobId:job.id,status:job.status,pending:['pending','running'].includes(job.status),stage:job.status==='pending'?rwText("Waiting for previous search…"):rwText("Connecting genres, eras and artists…"),...(job.result?{data:job.result}:{}),...(job.error?{error:job.error}:{})};}
   async tick(){
     if(this.running||!this.queue.length)return;this.running=true;const job=this.queue.shift();job.status='running';
     try{
@@ -29,15 +31,15 @@ class GraphService {
       if(this.curator&&!require('./config.cjs').settings().activityPaused)result=this.curator.reviewGraph(job.account,result);
       this.db.run('INSERT INTO graph_snapshots(account_id,cache_key,created_at,payload) VALUES(?,?,?,?)',job.account,job.key,this.now(),JSON.stringify(result));
       job.status='complete';job.result={...result,cached:false,pending:false,cachedAt:this.now()};
-    }catch{job.status='failed';job.error='A busca demorou mais que o esperado. Suas conexões foram mantidas; tente novamente.';}
+    }catch{job.status='failed';job.error=rwText("Search timed out. Connections preserved. Try again.");}
     finally{this.pending.delete(job.key);this.running=false;for(const [id,j] of this.jobs)if(this.jobs.size>32&&['complete','failed'].includes(j.status)&&id!==job.id)this.jobs.delete(id);setImmediate(()=>this.tick());}
   }
   pause(){for(const worker of this.activeWorkers||[])if(worker.mode!=='graph')worker.terminate().catch(()=>{});}
-  thread(account,options,mode='graph'){if(mode!=='graph'&&require('./config.cjs').settings().activityPaused)return Promise.reject(Error('Atividade do RealWave pausada.'));return new Promise((resolve,reject)=>{
+  thread(account,options,mode='graph'){if(mode!=='graph'&&require('./config.cjs').settings().activityPaused)return Promise.reject(Error(rwText("RealWave activity paused.")));return new Promise((resolve,reject)=>{
     const worker=new Worker(path.join(__dirname,'graph-thread.cjs'),{workerData:{file:this.file,account,options,mode}});worker.mode=mode;let done=false;this.activeWorkers||=new Set();this.activeWorkers.add(worker);
     const finish=(error,value)=>{if(done)return;done=true;this.activeWorkers.delete(worker);clearTimeout(timer);worker.terminate().catch(()=>{});error?reject(error):resolve(value);};
-    const timer=setTimeout(()=>finish(Error(mode==='recommendations'?'A renovação demorou mais que o esperado. Tente novamente.':'Tempo do mapa esgotado.')),this.timeout);timer.unref();
-    worker.once('message',m=>m.ok?finish(null,m.value):finish(Error(mode==='recommendations'?'Não foi possível renovar a seleção. Tente novamente.':'Não foi possível calcular as conexões.')));worker.once('error',finish);worker.once('exit',()=>{if(!done)finish(Error('Graph interrupted'));});
+    const timer=setTimeout(()=>finish(Error(mode==='recommendations'?rwText("Refresh timed out. Try again."):rwText("Map timed out."))),this.timeout);timer.unref();
+    worker.once('message',m=>m.ok?finish(null,m.value):finish(Error(mode==='recommendations'?rwText("Could not refresh suggestions. Try again."):rwText("Could not calculate connections."))));worker.once('error',finish);worker.once('exit',()=>{if(!done)finish(Error('Graph interrupted'));});
   });}
 }
 module.exports={GraphService};

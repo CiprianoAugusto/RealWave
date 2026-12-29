@@ -1,81 +1,97 @@
 # RealWave
 
-Descubra música a partir do que você ouve no Spotify. O RealWave reúne recomendações, um mapa de artistas e um histórico de escuta na própria janela do Spotify Desktop.
+**If you hate the way every music streaming service recommends songs, you’re in good company.**
 
-O download é gratuito. O projeto é independente e usa o [Spicetify](https://spicetify.app/) para integrar a interface ao player. Você precisa de uma conta no Spotify e do aplicativo para computador.
+Followed a jazz artist years ago and spent this month playing pagode and K-pop? Your next recommendations should reflect that change. RealWave gives you a separate discovery mix inside Spotify Desktop, shows you why artists match, and lets you steer what comes next.
 
-## Baixar o RealWave 0.16.0
+RealWave is free to download. It’s an independent project built with [Spicetify](https://spicetify.app/). It uses Spotify for playback and leaves Spotify’s own recommendation system unchanged. You can **connect ChatGPT to improve music research and review recommendations**.
 
-| Sistema | Download | Arquivo para abrir |
+## Download RealWave 0.17.0
+
+| Computer | Download | Open after extracting |
 | --- | --- | --- |
-| Mac com chip Intel | [Baixar para Intel](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.16.0/RealWave-Mac-Intel-0.16.0.zip) | `Iniciar RealWave.command` |
-| Mac com chip Apple Silicon | [Baixar para Apple Silicon](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.16.0/RealWave-Mac-Apple-Silicon-0.16.0.zip) | `Iniciar RealWave.command` |
-| Windows x64 | [Baixar para Windows](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.16.0/RealWave-Windows-x64-0.16.0.zip) | `Iniciar RealWave.cmd` |
+| Mac with an Intel processor | [Mac Intel](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.17.0/RealWave-Mac-Intel-0.17.0.zip) | `Start RealWave.command` |
+| Mac with an Apple chip | [Mac Apple Silicon](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.17.0/RealWave-Mac-Apple-Silicon-0.17.0.zip) | `Start RealWave.command` |
+| Windows x64 | [Windows x64](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.17.0/RealWave-Windows-x64-0.17.0.zip) | `Start RealWave.cmd` |
 
-No Mac, consulte ** → Sobre Este Mac** para identificar o processador. No Windows, use o instalador direto do Spotify. Esta edição do RealWave não atende à versão da Microsoft Store.
+On a Mac, check **Apple menu → About This Mac**. On Windows, use Spotify’s direct desktop installer. The Microsoft Store edition is unsupported.
 
-## Primeira instalação
+## Get started
 
-1. [Instale o Spotify Desktop](https://www.spotify.com/download/other/), entre na sua conta e encerre o aplicativo pelo menu **Sair**.
-2. Baixe um dos ZIPs acima e extraia a pasta inteira.
-3. Abra o arquivo **Iniciar RealWave** da tabela. Mantenha a conexão com a internet durante a instalação.
-4. Aguarde o Spotify abrir. A primeira sincronização começa quando o serviço local e a conta estão disponíveis.
+1. Install [Spotify Desktop](https://www.spotify.com/download/other/), sign in and quit the app completely.
+2. Download and extract the entire RealWave folder for your computer. Keep the files together. If upgrading from an earlier release, restart your computer first so the previous background service stops.
+3. Open the launcher in the table while online. It downloads and verifies pinned Node.js and Spicetify packages, prepares RealWave, starts the local service and opens Spotify. The first library scan starts automatically. Metadata may arrive gradually.
+4. Use **Option + Shift + W** on Mac or **Alt + Shift + W** on Windows to switch between RealWave and Spotify. Run the same launcher after a restart or a Spotify update.
 
-O lançador baixa as versões específicas do Node.js e do Spicetify, confere os arquivos com SHA-256 e prepara a interface em uma pasta separada. Ele modifica a pasta de interface do Spotify e guarda a original para restauração. Os lançadores são scripts sem assinatura de distribuidor. No Mac, o Terminal pode precisar de permissão em **Privacidade e Segurança → Gestão de Apps**.
+The interface follows the client language. Portuguese users get Portuguese. Other languages default to English. The local service follows the system locale. The launchers are unsigned scripts. On macOS, Terminal may need permission under **Privacy & Security → App Management**. The installer saves the original Spotify interface before activating RealWave.
 
-Após reiniciar o computador ou atualizar o Spotify, abra **Iniciar RealWave** de novo. Para alternar entre o RealWave e o Spotify, use **Option + Shift + W** no Mac ou **Alt + Shift + W** no Windows.
+## How recommendations work
 
-## Como explorar sua biblioteca
+RealWave builds an individual profile from followed artists, liked tracks, saved albums, playlists you own and plays it observes. Likes can start a mix even if you follow nobody. It divides shared listening time across credited artists, limits repeated loops and gives recent plays more weight. Frequent listening across different tracks and days can outweigh older follows.
 
-- **Descobrir** combina artistas seguidos, escutas e estilos. Ajuste o peso de até cinco subgêneros e escolha artistas de referência para orientar as sugestões.
-- **Mapa da música** mostra relações entre artistas e gêneros. Selecione um artista para explorar conexões e discografias.
-- **Para ouvir** organiza faixas, álbuns e discografias com metas semanais e acompanhamento de progresso.
-- **Histórico** registra escutas e indicações. As sugestões podem mudar conforme você ouve e ajusta suas preferências.
+RealWave compares artist metadata, learns which styles frequently appear together and uses artist similarity links. It filters known artists and previous plays from the discovery mix when it has that information. Hover over a recommended artist to see a matching artist or a curator’s explanation when available. Genre families organize the music map. They do not define a fixed list of styles you must like.
 
-## Compatibilidade
+- **Discover** shows a personal mix, releases and artists to revisit. The automatic mix balances the styles supported by your data. Set up to five subgenre weights or artist references in Settings. Return to automatic mode whenever you want.
+- **Music map** connects artists and styles in your library.
+- **Listen Later** lets you save music, set weekly goals and track your progress.
+- **Recommendation history** keeps earlier suggestions available.
 
-O RealWave depende de APIs internas do Spotify. Atualizações podem afetar recursos como pesquisa, filas e equalização.
+Results depend on available metadata, verified Spotify matches and your library. RealWave starts observing playback when you use it. It cannot reconstruct your full Spotify history. It works primarily with artist and catalog information, without analyzing audio or training a private AI model.
 
-| Spotify | O que foi verificado |
+## What ChatGPT adds
+
+Open **Settings → Your music curator → Continue with ChatGPT**, sign in through your browser and enable background curation. Enable web research for source checks. Connect separately on each computer. Model availability and usage limits depend on your account.
+
+| Connection | What works |
 | --- | --- |
-| 1.2.66.447 no Mac Intel com macOS 11 | Instalação, segunda abertura do lançador e restauração em cópia isolada com Spicetify 2.40.11. |
-| 1.3.9 | Limite de compatibilidade declarado pelo [Spicetify 2.46.7](https://github.com/spicetify/cli/releases/tag/v2.46.7) para macOS e Windows. |
-| 1.3.14.3042 | Montagem da interface com arquivos de Mac Intel, Apple Silicon e Windows x64. Falta validar a reprodução no aplicativo nativo em cada sistema. |
+| Without ChatGPT | Library sync, the local discovery mix, artist map, listening history, weekly goals, catalog-based releases and basic playlist matching when suitable tracks exist. The local engine still needs internet access for Spotify and metadata services. |
+| ChatGPT with background curation | New written listening profiles, AI review and reordering of eligible candidates, reasons for picks, weekly listening notes and playlist interpretation. Local suggestions remain available while a review runs. |
+| ChatGPT with web research | New Global Radar research, cited artist and album studies, editorial and award checks, researched release anniversaries and evidence checks for custom playlist instructions. |
 
-Confira os [requisitos atuais do Spotify](https://support.spotify.com/us/article/supported-devices-for-spotify/). Para consultar o histórico de versões, há arquivos de terceiros no Uptodown para [Mac](https://spotify.br.uptodown.com/mac/versions) e [Windows](https://spotify.br.uptodown.com/windows/versions). Prefira a versão oficial atual se estiver funcionando. Versões antigas podem deixar de receber correções de segurança.
+**Without AI, some sections can be empty or show only previously saved results.** Custom playlist instructions need an independent review with supporting sources. Basic matching cannot verify those instructions. The local calendar can still show known anniversaries. Global Radar covers music beyond your personal preferences.
 
-## Dados e privacidade
+For several reviewed sections the ranking combines 70% local order and 30% curator order before exposure penalties and style balancing. These percentages describe ranking, not listening time. The app rejects IDs outside the supplied candidate list for those reviews. Separate research can suggest additional albums for catalog verification.
 
-A biblioteca, as preferências, as imagens e o histórico ficam no computador, com cache no IndexedDB do Spotify. O serviço RealWave Data atende em `127.0.0.1`. A pasta de dados fica em:
+## Spotify compatibility
 
-- macOS — `~/Library/Application Support/RealWave/Data`
-- Windows — `%LOCALAPPDATA%\RealWave\Data`
+Spotify updates can change internal interfaces for search, playback, queues and audio settings. These are reference points from previous compatibility checks, not a guarantee for every build.
 
-Para enriquecer a biblioteca, o RealWave consulta serviços como MusicBrainz, ListenBrainz e TheAudioDB usando nomes e identificadores musicais. A curadoria com ChatGPT é opcional. Ao ativá-la, informações musicais e preferências relevantes são enviadas para gerar as sugestões.
+| Spotify Desktop | Compatibility notes |
+| --- | --- |
+| 1.2.66.447 on Intel Mac with macOS 11 | Previous isolated installation, relaunch and restore checks used Spicetify 2.40.11. Keep your working setup on this legacy system. |
+| 1.3.9 | Reference for [Spicetify 2.46.7](https://github.com/spicetify/cli/releases/tag/v2.46.7) on newer systems. |
+| 1.3.14.3042 | Previous interface assembly checks used files for all three targets. Native playback still needs verification on each platform. |
 
-Compartilhe os ZIPs da [página de lançamentos](https://github.com/CiprianoAugusto/RealWave/releases). Mantenha privados a pasta de dados, os arquivos da instalação e as exportações da sua biblioteca.
+Check [Spotify’s system requirements](https://support.spotify.com/us/article/supported-devices-for-spotify/). Uptodown has third-party version archives for [Mac](https://spotify.en.uptodown.com/mac/versions) and [Windows](https://spotify.en.uptodown.com/windows/versions). Prefer a supported official build when it works. Older releases may lack security fixes.
 
-## Restaurar a interface original
+## Your data
 
-Feche o Spotify. Na pasta extraída, execute o comando do seu sistema.
+The local service listens on `127.0.0.1`. Library records, preferences, artwork, listening history and connection data stay in the local data directory, with additional cache in Spotify’s IndexedDB.
 
-**macOS — Terminal**
+- macOS uses `~/Library/Application Support/RealWave/Data`.
+- Windows uses `%LOCALAPPDATA%\RealWave\Data`.
+
+RealWave queries Spotify, MusicBrainz, ListenBrainz and TheAudioDB using relevant music names and identifiers. Enabling ChatGPT can send music preferences, listening summaries, artist and track details, playlist names, descriptions, instructions and candidates to ChatGPT. Web research may send search terms to external sources. Keep your installed files, connection data and library exports private. Share the clean [release downloads](https://github.com/CiprianoAugusto/RealWave/releases).
+
+## Restore Spotify
+
+Quit Spotify. Run the matching command from the extracted folder. Restoration requires the original interface backup for the same Spotify version. RealWave keeps your local data.
+
+**macOS Terminal**
 
 ```sh
-"./Iniciar RealWave.command" --restore
+"./Start RealWave.command" --restore
 ```
 
-**Windows — Prompt de Comando**
+**Windows Command Prompt**
 
 ```bat
-"Iniciar RealWave.cmd" --restore
+"Start RealWave.cmd" --restore
 ```
 
-A restauração requer a cópia da mesma versão do Spotify guardada pelo instalador. Os dados do RealWave são preservados.
+## Development
 
-## Desenvolvimento
-
-Use Node.js 22.24.0. Para gerar os três pacotes, use também Python 3 e zsh em um Mac. O projeto utiliza módulos nativos do Node.js, incluindo SQLite.
+Use Node.js 22 with built-in SQLite. The launchers pin Node.js 22.24.0. Packaging also uses Python 3 and zsh on macOS.
 
 ```sh
 npm test
@@ -83,6 +99,6 @@ npm run build
 npm run dist
 ```
 
-Os testes usam um banco em memória e um player simulado. O comando de build valida a interface em memória. O empacotador gera os três ZIPs em `dist/` com a conexão local vazia e sem dados de escuta.
+The tests use isolated databases and simulated playback. The distribution builder uses an empty seed and connection, verifies the archives and writes three ZIP files to `dist/`. They contain no personal profiles or preinstalled runtimes.
 
-Encontrou um problema? [Abra uma issue](https://github.com/CiprianoAugusto/RealWave/issues/new) com o sistema, a arquitetura, a versão do Spotify e os passos para reproduzir. Remova dados pessoais e credenciais de qualquer captura de tela.
+[Report an issue](https://github.com/CiprianoAugusto/RealWave/issues/new) with your operating system, processor, Spotify version and steps to reproduce it. Remove personal data and credentials from screenshots.

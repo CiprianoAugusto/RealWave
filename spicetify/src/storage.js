@@ -26,13 +26,13 @@ const RealWaveStorage = {
   restore(parts){
     const data={tracks:{},artists:{},playlists:[]},cache=[];
     for(const part of parts){
-      if(!part)throw Error('Versão incompleta da biblioteca.');
+      if(!part)throw Error(rwText("Incomplete library version."));
       const {kind,value}=part;
       if(kind==='info')Object.assign(data,value);
       else if(kind==='cache')cache.push(...value);
       else if(kind==='playlists')data.playlists.push(...value);
       else if(kind==='artists'||kind==='tracks')Object.assign(data[kind],Object.fromEntries(value));
-      else throw Error('Bloco da biblioteca desconhecido.');
+      else throw Error(rwText("Unknown library block."));
     }
     return {data,cache};
   },

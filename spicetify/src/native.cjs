@@ -1,4 +1,6 @@
 'use strict';
+const rwText=typeof RealWaveLanguage==='function'?RealWaveLanguage:require('../../lib/language.cjs');
+
 
 // This adapter only calls the APIs already present in Spotify's desktop renderer.
 // It never reads credentials, forwards tokens, or calls the public Web API.
@@ -12,16 +14,16 @@ const unwrap = value => value?.item?.data || value?.item || value?.data || value
 const trackOf = row => unwrap(unwrap(row)?.track || row);
 function libraryPage(page) {
   if(!Array.isArray(page)&&!Array.isArray(page?.items)&&!Array.isArray(page?.itemsV2))
-    throw Error('Formato da biblioteca não reconhecido. Os dados anteriores foram preservados.');
+    throw Error(rwText("Unrecognized library format. Previous data preserved."));
   return itemsOf(page);
 }
 const imagesOf = value => itemsOf(value?.sources || value?.items || value).map(x => ({url:String(x.url || x.uri || '').replace(/^spotify:image:/,'https://i.scdn.co/image/'), width:x.width, height:x.height})).filter(x => /^https:\/\//.test(x.url || ''));
 // Match the desktop settings: decoder support alone does not imply account access.
 async function nativeQualityFormats(q) {
-  if (!q?.getFormats || !q.maxSupportedQuality?.getValue) throw Error('O Spotify ainda não informou as qualidades disponíveis. Tente novamente em instantes.');
+  if (!q?.getFormats || !q.maxSupportedQuality?.getValue) throw Error(rwText("Spotify has yet to provide available quality options. Try again shortly."));
   const maximum = await q.maxSupportedQuality.getValue();
   const ceiling = ({0:3,1:4,2:5})[maximum];
-  if (ceiling === undefined) throw Error('Não foi possível consultar o limite de qualidade do Spotify.');
+  if (ceiling === undefined) throw Error(rwText("Unable to check Spotify’s quality limit."));
   return (await q.getFormats() || []).filter(f => f?.supported && Number.isInteger(f.quality) && f.quality >= 0 && f.quality <= ceiling);
 }
 async function confirmNativeSetting(setting, requested) {
@@ -31,7 +33,7 @@ async function confirmNativeSetting(setting, requested) {
     actual=await setting.getValue();
     if (actual===requested) return actual;
   }
-  throw Error('O Spotify manteve a configuração anterior. Tente novamente.');
+  throw Error(rwText("Spotify kept the previous setting. Try again."));
 }
 function artistObject(value) {
   const a = unwrap(value) || {}, uri = uriOf(a, 'artist');
@@ -73,30 +75,30 @@ class MemoryCache {
 function createTransport(sp, {cache, getData, notify, now=Date.now}) {
   let retryAt=getData().nativeApiStatus?.retryAt || 0, chain=Promise.resolve();
   const pending=new Map(), artistResults=new Map();
-  function need(object, name){if(typeof object?.[name]!=='function')throw Error(`A versão instalada do Spotify não expõe ${name}.`);return object[name].bind(object);}
+  function need(object, name){if(typeof object?.[name]!=='function')throw Error(`${rwText("This Spotify version does not expose")} ${name}.`);return object[name].bind(object);}
   async function request(label, fn, ttl=7*DAY, force=false) {
     const key='native:'+label, cached=cache.get(key);
     if (!force && cached.found) return cached.value;
-    if(getData().realwaveActivityPaused)throw Error('Atividade do RealWave pausada.');
+    if(getData().realwaveActivityPaused)throw Error(rwText("RealWave activity paused."));
     if (pending.has(key)) return pending.get(key);
-    if (retryAt>now()) throw Object.assign(Error('Consultas pausadas pelo Spotify. Sua biblioteca local continua disponível.'),{status:429,retryAt});
+    if (retryAt>now()) throw Object.assign(Error(rwText("Spotify paused requests. Your local library remains available.")),{status:429,retryAt});
     const work=chain.then(async()=>{
-      if(getData().realwaveActivityPaused)throw Error('Atividade do RealWave pausada.');
-      if(retryAt>now())throw Object.assign(Error('Consultas pausadas pelo Spotify.'),{status:429,retryAt});
+      if(getData().realwaveActivityPaused)throw Error(rwText("RealWave activity paused."));
+      if(retryAt>now())throw Object.assign(Error(rwText("Spotify paused requests.")),{status:429,retryAt});
       try {
         // A native callback that never settles must not block the whole queue.
         let timer,result;
-        try{result=await Promise.race([fn(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Tempo de consulta esgotado.')),25000);})]);}
+        try{result=await Promise.race([fn(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(rwText("Request timed out."))),25000);})]);}
         finally{clearTimeout(timer);}
-        if(result?.error || result?.code>=400)throw Object.assign(Error('O Spotify recusou esta consulta.'),{status:result.code || result.error?.status});
+        if(result?.error || result?.code>=400)throw Object.assign(Error(rwText("Spotify declined this request.")),{status:result.code || result.error?.status});
         getData().audit.push({time:now(),endpoint:label,status:200});
         if(!ttl||/[?&](rwSync|rwScan|refresh)=/.test(label))return result;
         return cache.put(key,result,ttl);
       }catch(e){
         const status=Number(e.status || e.statusCode || e.code)||0;
-        if(status===429){const seconds=Number(e.retryAfter || e.headers?.['retry-after']);retryAt=now()+(seconds>0?seconds*1000:15*60000);getData().nativeApiStatus={retryAt,serverDeadlineKnown:seconds>0};notify({type:'progress',message:'Consultas Spotify pausadas · biblioteca local disponível'});}
+        if(status===429){const seconds=Number(e.retryAfter || e.headers?.['retry-after']);retryAt=now()+(seconds>0?seconds*1000:15*60000);getData().nativeApiStatus={retryAt,serverDeadlineKnown:seconds>0};notify({type:'progress',message:rwText("Spotify requests paused · local library available")});}
         getData().audit.push({time:now(),endpoint:label,status});
-        throw Object.assign(Error(status===429?'O Spotify pediu uma pausa nas consultas.':`Não foi possível carregar ${label.split('?')[0]}.`),{status,retryAt:status===429?retryAt:undefined});
+        throw Object.assign(Error(status===429?rwText("Spotify requested a pause."):`${rwText("Unable to load")} ${label.split('?')[0]}.`),{status,retryAt:status===429?retryAt:undefined});
       }
     });
     chain=work.catch(()=>{});pending.set(key,work);
@@ -112,17 +114,17 @@ function createTransport(sp, {cache, getData, notify, now=Date.now}) {
     const bundled=sp.Platform?.version==='1.2.66.447' && names.includes('searchDesktop') ? {name:'searchDesktop',operation:'query',sha256Hash:'d9f785900f0710b31c07818d617f4f7600c1e21217e80f5b043d1e78d74e6026'} : null;
     const fallback=names.find(n=>installedQueries[n]);
     const definition=definitions?.[name] || (fallback && {name:fallback,operation:'query',sha256Hash:installedQueries[fallback]}) || discographyBundled || bundled;
-    if(!definition)throw Error('Esta consulta ainda não está disponível nesta versão do Spotify.');
+    if(!definition)throw Error(rwText("This request is unavailable in your Spotify version."));
     const requestGraph=sp.GraphQL?.Request?need(sp.GraphQL,'Request'):need(sp.Platform,'GraphQLLoader');
     const result=await requestGraph(definition,variables);
-    if(result?.errors?.length)throw Error('O Spotify não forneceu estes metadados.');
+    if(result?.errors?.length)throw Error(rwText("Spotify supplied no metadata."));
     return result?.data || result;
   }
   async function artist(id) {
     if(artistResults.has(id))return artistResults.get(id);
-    const data=await graphql(['queryArtistOverview'],{uri:'spotify:artist:'+id,locale:'pt-BR'});
+    const data=await graphql(['queryArtistOverview'],{uri:'spotify:artist:'+id,locale:rwText.locale});
     const a=data.artistUnion || data.artist;
-    if(!a?.uri || !a.profile)throw Error('Perfil do artista indisponível.');
+    if(!a?.uri || !a.profile)throw Error(rwText("Artist profile unavailable."));
     artistResults.set(id,a);return a;
   }
   async function api(path, options={}) {
@@ -137,12 +139,12 @@ function createTransport(sp, {cache, getData, notify, now=Date.now}) {
       const permission=platform.PlaylistPermissionsAPI;
       need(permission,'setBasePermission');need(platform.PlaylistAPI,'getMetadata');
       const uri=await need(platform.RootlistAPI,'createPlaylist')(body.name);
-      if(!/^spotify:playlist:[A-Za-z0-9]{22}$/.test(uri || ''))throw Error('O Spotify não confirmou a criação da playlist.');
+      if(!/^spotify:playlist:[A-Za-z0-9]{22}$/.test(uri || ''))throw Error(rwText("Spotify did not confirm playlist creation."));
       // No public fallback: confirm privacy before any tracks are added.
       await permission.setBasePermission(uri,'BLOCKED');
       if(body.description)await need(platform.PlaylistAPI,'updateDetails')(uri,{description:body.description});
       const metadata=await platform.PlaylistAPI.getMetadata(uri);
-      if(!metadata.permissions?.isPrivate)throw Error('A playlist foi criada, mas o Spotify não confirmou que ela é privada. Nenhuma faixa foi adicionada.');
+      if(!metadata.permissions?.isPrivate)throw Error(rwText("Spotify created the playlist without confirming its privacy. No tracks were added."));
       return playlistObject(metadata,getData().user);
     }
     const playlistMatch=p.match(/^\/playlists\/([A-Za-z0-9]{22})(\/items)?$/);
@@ -150,21 +152,21 @@ function createTransport(sp, {cache, getData, notify, now=Date.now}) {
       const uri='spotify:playlist:'+playlistMatch[1], playlist=platform.PlaylistAPI;
       if(method==='POST'&&playlistMatch[2]){await need(playlist,'add')(uri,body.uris,{after:'end'});return {};}
       if(method==='PUT'&&!playlistMatch[2]){await need(playlist,'updateDetails')(uri,{name:body.name,description:body.description});return {};}
-      throw Error('A reordenação será habilitada após validar a API desta versão do Spotify.');
+      throw Error(rwText("Reordering requires API validation for this Spotify version."));
     }
-    if(method!=='GET')throw Error('Operação não suportada pela integração nativa.');
+    if(method!=='GET')throw Error(rwText("Unsupported native operation."));
     return request(path,async()=>{
       const offset=Number(q.get('offset')||0),limit=Number(q.get('limit')||100);
       if(p==='/me') {
         const state=platform.UserAPI?.getUser ? await platform.UserAPI.getUser() : await platform.UserAPI?.getState?.();
         const u=state?.user || state?.currentUser || state || platform.initialUser || {username:platform.username};
         const id=u?.username || u?.id || idOf(u?.uri);
-        if(!id)throw Error('Não foi possível identificar a conta ativa do Spotify.');
+        if(!id)throw Error(rwText("Unable to identify the active Spotify account."));
         return {id,display_name:u.displayName || u.display_name || u.name || id};
       }
       if(p==='/me/tracks') {
         const r=await need(platform.LibraryAPI,'getTracks')({offset,limit});
-        return paged(r,offset,limit,libraryPage(r).map(t=>{const item=trackOf(t);if(!item?.uri&&!item?.id)throw Error('Faixa incompleta na biblioteca.');return {track:trackObject(item),added_at:t.addedAt};}),path);
+        return paged(r,offset,limit,libraryPage(r).map(t=>{const item=trackOf(t);if(!item?.uri&&!item?.id)throw Error(rwText("Incomplete library track."));return {track:trackObject(item),added_at:t.addedAt};}),path);
       }
       if(p==='/me/playlists') {
         const r=await need(platform.RootlistAPI,'getContents')({offset,limit,flatten:true,decorateImagesAndOwner:true});
@@ -182,31 +184,31 @@ function createTransport(sp, {cache, getData, notify, now=Date.now}) {
       if(albumMatch){
         const data=await graphql(['getAlbum','queryAlbumTracks'],{uri:'spotify:album:'+albumMatch[1],offset,limit});
         const a=data.albumUnion || data.album;
-        if(!a?.uri)throw Error('Álbum indisponível.');
+        if(!a?.uri)throw Error(rwText("Album unavailable."));
         const tracks=a.tracksV2 || a.tracks, result=paged(tracks,offset,limit,itemsOf(tracks).map(x=>trackObject(x.track || x,a)),`/albums/${albumMatch[1]}/tracks?offset=${offset}&limit=${limit}`);
         return albumMatch[2]?result:{...albumObject(a),tracks:result};
       }
       if(p.startsWith('/tracks/')) {
         const data=await graphql(['getTrack','queryTrack'],{uri:'spotify:track:'+p.split('/')[2]});
         const t=data.trackUnion || data.track;
-        if(!t?.uri)throw Error('Faixa indisponível.');
+        if(!t?.uri)throw Error(rwText("Track unavailable."));
         return trackObject(t);
       }
       if(p==='/search') {
         const type=q.get('type') || 'track';
         const data=await graphql(['searchDesktop','searchTracks','searchModalResults'],{searchTerm:q.get('q'),offset,limit,numberOfTopResults:5,includeAudiobooks:false,includeAuthors:false,includeArtistHasConcertsField:false,includePreReleases:false});
         const result=data.searchV2 || data.search || data, section=result[type==='track'?'tracksV2':type==='artist'?'artists':'albumsV2'] || result[type+'s'] || {items:(result.topResultsV2?.itemsV2 || []).filter(x=>unwrap(x)?.__typename?.toLowerCase()===type),totalCount:0};
-        if(!section)throw Error('A busca não retornou o tipo de item solicitado.');
+        if(!section)throw Error(rwText("Search returned the wrong item type."));
         const normalize=type==='track'?trackObject:type==='artist'?artistObject:albumObject;
         return {[type+'s']:{items:itemsOf(section).map(x=>normalize(unwrap(x))),total:section.totalCount || 0,offset,limit}};
       }
-      throw Error('Este recurso não é fornecido pela integração nativa.');
+      throw Error(rwText("Native integration does not provide this feature."));
     },/^\/me\//.test(p)?60000:7*DAY,!!options.force);
   }
   function paged(r,offset,limit,items,path){
     const count=r?.totalLength ?? r?.totalItemCount ?? r?.totalCount ?? r?.total ?? offset+items.length;
     const received=itemsOf(r).length;
-    if(!received&&offset<count)throw Error('Página incompleta da biblioteca.');
+    if(!received&&offset<count)throw Error(rwText("Incomplete library page."));
     const url=new URL(path,'https://realwave.local');url.searchParams.set('offset',String(offset+received));
     return {items,total:count,offset,limit,next:offset+received<count?url.pathname+url.search:null};
   }
@@ -222,10 +224,10 @@ function createTransport(sp, {cache, getData, notify, now=Date.now}) {
     if(!item?.uri)return null;
     const artists=Object.keys(m).filter(k=>/^artist_name(?::\d+)?$/.test(k)).sort().map(k=>({name:m[k],uri:m[k.replace('artist_name','artist_uri')],id:idOf(m[k.replace('artist_name','artist_uri')])}));
     const image=m.image_xlarge_url || m.image_large_url || m.image_url || '';
-    return {is_playing:!!p.isPlaying(),progress_ms:Math.max(0,p.getProgress?.()||0),shuffle_state:!!p.getShuffle?.(),repeat_state:['off','context','track'][p.getRepeat?.()||0]||'off',context_uri:d.context?.uri,device:{id:'spotify-native',name:'Spotify neste computador',type:'Computer',is_active:true,volume_percent:Math.round((p.getVolume?.()??.7)*100)},item:{id:idOf(item.uri),uri:item.uri,name:m.title || m.name || '',duration_ms:p.getDuration?.()||0,artists,album:{id:idOf(m.album_uri),name:m.album_title || '',release_date:d.context?.metadata?.releaseDate||'',images:image?[{url:image.replace(/^spotify:image:/,'https://i.scdn.co/image/')}]:[]}}};
+    return {is_playing:!!p.isPlaying(),progress_ms:Math.max(0,p.getProgress?.()||0),shuffle_state:!!p.getShuffle?.(),repeat_state:['off','context','track'][p.getRepeat?.()||0]||'off',context_uri:d.context?.uri,device:{id:'spotify-native',name:rwText("Spotify on this computer"),type:'Computer',is_active:true,volume_percent:Math.round((p.getVolume?.()??.7)*100)},item:{id:idOf(item.uri),uri:item.uri,name:m.title || m.name || '',duration_ms:p.getDuration?.()||0,artists,album:{id:idOf(m.album_uri),name:m.album_title || '',release_date:d.context?.metadata?.releaseDate||'',images:image?[{url:image.replace(/^spotify:image:/,'https://i.scdn.co/image/')}]:[]}}};
   }
-  async function all(path){const out=[];let next=path;const seen=new Set();while(next){if(seen.has(next)||seen.size>=200)throw Error('Paginação incompleta; os dados já carregados foram preservados.');seen.add(next);const r=await api(next);out.push(...(r.items||[]));next=r.next;}return out;}
-  async function artistDiscography(id){return request('discography-albums-v1:'+id,async()=>{const a=await artist(id),initial=a.discography?.albums;let groups=itemsOf(initial),total=initial?.totalCount;if(total!==undefined&&groups.length===total)return {artist:artistObject(a),albums:artistAlbums({discography:{albums:{items:groups}}}),complete:true};groups=[];for(let offset=0;offset<5000;offset+=50){const result=await graphql(['queryArtistDiscographyAlbums'],{uri:'spotify:artist:'+id,offset,limit:50,order:'DATE_ASC'}),section=result.artistUnion?.discography?.albums;if(!section)throw Error('Discografia indisponível.');const batch=itemsOf(section);total=section.totalCount??total;groups.push(...batch);if(total!==undefined?groups.length>=total:batch.length<50)return {artist:artistObject(a),albums:artistAlbums({discography:{albums:{items:groups}}}),complete:true};if(!batch.length)throw Error('Discografia incompleta.');}throw Error('Discografia excedeu o limite de leitura.');});}
+  async function all(path){const out=[];let next=path;const seen=new Set();while(next){if(seen.has(next)||seen.size>=200)throw Error(rwText("Incomplete pages. Previously loaded data preserved."));seen.add(next);const r=await api(next);out.push(...(r.items||[]));next=r.next;}return out;}
+  async function artistDiscography(id){return request('discography-albums-v1:'+id,async()=>{const a=await artist(id),initial=a.discography?.albums;let groups=itemsOf(initial),total=initial?.totalCount;if(total!==undefined&&groups.length===total)return {artist:artistObject(a),albums:artistAlbums({discography:{albums:{items:groups}}}),complete:true};groups=[];for(let offset=0;offset<5000;offset+=50){const result=await graphql(['queryArtistDiscographyAlbums'],{uri:'spotify:artist:'+id,offset,limit:50,order:'DATE_ASC'}),section=result.artistUnion?.discography?.albums;if(!section)throw Error(rwText("Discography unavailable."));const batch=itemsOf(section);total=section.totalCount??total;groups.push(...batch);if(total!==undefined?groups.length>=total:batch.length<50)return {artist:artistObject(a),albums:artistAlbums({discography:{albums:{items:groups}}}),complete:true};if(!batch.length)throw Error(rwText("Incomplete discography."));}throw Error(rwText("Discography exceeded the reading limit."));});}
   async function artistView(id){return request('artist-view-source-v3:'+id,async()=>{const a=await artist(id),releases=artistAlbums(a),spotifyArtist=artistObject(a);return {artist:{...spotifyArtist},spotifyArtist,albums:releases.filter(x=>x.realwaveCategory==='albums'),singles:releases.filter(x=>x.realwaveCategory==='singles'),topTracks:itemsOf(a.discography?.topTracks).map(x=>trackObject(x.track||x)).slice(0,3),recommendationTracks:itemsOf(a.discography?.topTracks).map(x=>trackObject(x.track||x)),similarArtists:itemsOf(a.relatedContent?.relatedArtists).map(artistObject).filter(x=>x.id),fetchedAt:now()};});}
   return {api,all,request,need,cache,artistView,artistDiscography,loadToken:()=>sp.Platform?.UserAPI ? {scope:''}:null,status:()=>({blocked:retryAt>now(),retryAt:retryAt || null}),playerState};
 }
@@ -240,7 +242,7 @@ function createBridge(sp, {Service, seed={}, restored, persist=()=>{}, now=Date.
   for(const e of restored?.cache || seed._metadata || [])cache.entries.set(e.key,e);
   function notify(event){for(const fn of listeners)fn(event);}
   let saving=Promise.resolve(),saveTimer=null,dirty=false;
-  const flush=()=>{if(saveTimer!=null){clearTimeout(saveTimer);saveTimer=null;}if(!dirty)return saving;dirty=false;const snapshot=structuredClone({data,cache:[...cache.entries.values()].filter(e=>!e.key.startsWith('native:')||e.expires>now()&&!/[?&](rwSync|rwScan|refresh)=/.test(e.key))});saving=saving.then(()=>persist(snapshot)).catch(()=>{dirty=true;notify({type:'error',message:'Não foi possível salvar o cache. Exporte um backup antes de fechar.'});});return saving;};
+  const flush=()=>{if(saveTimer!=null){clearTimeout(saveTimer);saveTimer=null;}if(!dirty)return saving;dirty=false;const snapshot=structuredClone({data,cache:[...cache.entries.values()].filter(e=>!e.key.startsWith('native:')||e.expires>now()&&!/[?&](rwSync|rwScan|refresh)=/.test(e.key))});saving=saving.then(()=>persist(snapshot)).catch(()=>{dirty=true;notify({type:'error',message:rwText("Unable to save cache. Export a backup before closing.")});});return saving;};
   const store={get data(){return data;},save(){dirty=true;if(saveTimer==null)saveTimer=setTimeout(flush,8000);notify({type:'state'});}};
   const transport=createTransport(sp,{cache,getData:()=>data,notify,now});
   const service=new Service(store,transport,notify);
@@ -259,21 +261,21 @@ function createBridge(sp, {Service, seed={}, restored, persist=()=>{}, now=Date.
         (!batch.length&&offset<count)||result.offset!=null&&result.offset!==offset)break;
       total=count;
       for(const item of batch){
-        if(filter!=null&&(!item?.uri?.startsWith('spotify:artist:')||seen.has(item.uri)))throw Error('O Spotify enviou uma lista parcial de artistas.');
+        if(filter!=null&&(!item?.uri?.startsWith('spotify:artist:')||seen.has(item.uri)))throw Error(rwText("Spotify returned a partial artist list."));
         seen.add(item?.uri);entries.push(item);
       }
       if(entries.length===total)return entries;
     }
-    throw Error('Leitura incompleta do Spotify. A biblioteca anterior foi preservada.');
+    throw Error(rwText("Incomplete Spotify data. Previous library preserved."));
   }
   async function readFollowed(all){
     const filter=sp.Platform.LibraryAPI?.getContentsPrimaryFilterId?.('artist');
     const rows=filter==null?(all||await readLibrary()):await readLibrary(filter);
     const artists=rows.filter(x=>x?.uri?.startsWith('spotify:artist:')).map(artistObject);
     if(artists.some(a=>!a.name||!/^[a-zA-Z0-9]{22}$/.test(a.id))||new Set(artists.map(a=>a.id)).size!==artists.length)
-      throw Error('Artistas incompletos. A biblioteca anterior foi preservada.');
+      throw Error(rwText("Incomplete artist data. Previous library preserved."));
     const previous=Object.values(data.artists).filter(a=>a.followed).map(a=>a.id);
-    if(!artists.length&&previous.length)throw Error('O Spotify retornou uma lista vazia. Aguardando nova leitura.');
+    if(!artists.length&&previous.length)throw Error(rwText("Spotify returned an empty list. Waiting to retry."));
     const ids=new Set(artists.map(a=>a.id));
     if(previous.length!==ids.size||previous.some(id=>!ids.has(id))){
       data.operations.push({at:now(),action:'followed-before-sync',artistIds:previous});
@@ -288,19 +290,19 @@ function createBridge(sp, {Service, seed={}, restored, persist=()=>{}, now=Date.
     return artists;
   }
   service.sync=async()=>{
-    if(service.syncing)throw Error('Sincronização em andamento.');
+    if(service.syncing)throw Error(rwText("Sync in progress."));
     service.syncing=true;
     try {
-      service.progress('Lendo a biblioteca do Spotify neste computador…');
+      service.progress(rwText("Reading the Spotify library on this computer…"));
       const user=await transport.api('/me',{force:true});
-      if(data.user?.id && data.user.id!==user.id)throw Error('A conta ativa é diferente da biblioteca importada. Seus dados foram preservados; use a conta original para continuar.');
+      if(data.user?.id && data.user.id!==user.id)throw Error(rwText("This account differs from the imported library. Your data is safe. Switch back to the original account to continue."));
       data.user=user;
       const liked=await transport.all('/me/tracks?limit=200&rwSync='+now());
       const ids=liked.map(x=>service.merge(x.track)).filter(Boolean);
       // Keep the previous membership as a recoverable version, even on refresh.
       data.operations.push({at:now(),action:'native-library-before-sync',likedIds:data.likedIds});data.likedIds=ids;
       service.checkpoint();
-      service.progress('Lendo suas playlists…');
+      service.progress(rwText("Reading your playlists…"));
       const playlists=await transport.all('/me/playlists?limit=200&rwSync='+now());
       for(const p of playlists){
         const old=data.playlists.find(x=>x.id===p.id);
@@ -309,7 +311,7 @@ function createBridge(sp, {Service, seed={}, restored, persist=()=>{}, now=Date.
       }
       service.checkpoint();
       if(sp.Platform.LibraryAPI?.getContents){
-        service.progress('Lendo artistas e álbuns salvos…');
+        service.progress(rwText("Reading artists and saved albums…"));
         const entries=await readLibrary();
         await readFollowed(entries);
         const albums=new Map(data.albums.map((a,i)=>[a.id,i]));
@@ -319,14 +321,14 @@ function createBridge(sp, {Service, seed={}, restored, persist=()=>{}, now=Date.
           if(i==null){albums.set(a.id,data.albums.length);data.albums.push(a);}
           else data.albums[i]=fillMissing({...data.albums[i],...a},data.albums[i]);
         }
-      }else throw Error('A biblioteca do Spotify ainda não está disponível.');
-      data.lastSync=now();service.checkpoint();service.progress('Biblioteca atualizada pelo Spotify instalado.');return service.state();
+      }else throw Error(rwText("Spotify library unavailable."));
+      data.lastSync=now();service.checkpoint();service.progress(rwText("Library updated from Spotify Desktop."));return service.state();
     }finally{service.syncing=false;service.checkpoint();}
   };
   service.writable=p=>p.canAdd===true || p.nativeOwned || !!(p.owner?.id && p.owner.id===data.user?.id);
   service.addTracks=async({playlistId,trackIds=[],tracks=[]})=>{
-    if(!Array.isArray(trackIds)||trackIds.some(id=>!(/^[A-Za-z0-9]{22}$/.test(id))))throw Error('Identificador de música inválido.');
-    const playlist=await service.playlist(playlistId);if(!service.writable(playlist))throw Error('Sem permissão para adicionar músicas nesta playlist.');
+    if(!Array.isArray(trackIds)||trackIds.some(id=>!(/^[A-Za-z0-9]{22}$/.test(id))))throw Error(rwText("Invalid song ID."));
+    const playlist=await service.playlist(playlistId);if(!service.writable(playlist))throw Error(rwText("You cannot add songs to this playlist."));
     const existing=new Set(playlist.items.map(t=>t.id)),ids=[...new Set(trackIds)].filter(id=>!existing.has(id));
     for(let offset=0;offset<ids.length;offset+=100){const chunk=ids.slice(offset,offset+100);await transport.api('/playlists/'+playlist.id+'/items',{method:'POST',body:{uris:chunk.map(id=>'spotify:track:'+id)}});for(const id of chunk){const t=tracks.find(t=>t.id===id);if(t)service.merge({...t,id,uri:'spotify:track:'+id,name:t.name||t.title,artist:t.artist||t.artist_name,album:t.album&&typeof t.album==='object'?t.album:{id:t.albumId||t.album_spotify_id,name:typeof t.album==='string'?t.album:t.album_name,images:t.image?[{url:t.image}]:[]}});playlist.items.push({id,addedAt:new Date(now()).toISOString()});}playlist.total=playlist.items.length;service.checkpoint();}
     return {...playlist,added:ids.length,alreadyPresent:trackIds.length-ids.length};
@@ -340,12 +342,12 @@ function createBridge(sp, {Service, seed={}, restored, persist=()=>{}, now=Date.
   };
   service.details=async id=>{
     const cached=service.peekDetails(id);
-    if(!cached)throw Error('Os metadados desta faixa ainda não estão na biblioteca.');
+    if(!cached)throw Error(rwText("Track metadata is still missing from your library."));
     const album=await service.album(cached.album.id);
-    return {...cached,album:album.album,source:'Spotify instalado · metadados em cache',fetchedAt:new Date(now()).toISOString()};
+    return {...cached,album:album.album,source:rwText("Spotify Desktop · cached metadata"),fetchedAt:new Date(now()).toISOString()};
   };
   service.playlist=async(id,refresh=false)=>{
-    const p=data.playlists.find(x=>x.id===id);if(!p)throw Error('Playlist não encontrada.');
+    const p=data.playlists.find(x=>x.id===id);if(!p)throw Error(rwText("Playlist not found."));
     if(!p.loaded||refresh){
       const raw=await transport.api('/playlists/'+id,{force:refresh});
       const result=await transport.all('/playlists/'+id+'/items?limit=200'+(refresh?'&refresh='+now():''));
@@ -354,7 +356,7 @@ function createBridge(sp, {Service, seed={}, restored, persist=()=>{}, now=Date.
     }return p;
   };
   service.diagnose=async()=>{
-    data.capabilities={checkedAt:now(),results:[['Player nativo',!!(sp.Player?.playUri||sp.Platform?.PlayerAPI?.play)],['Biblioteca',!!sp.Platform?.LibraryAPI?.getTracks],['Playlists',!!sp.Platform?.PlaylistAPI?.getContents],['Metadados de artistas',!!sp.GraphQL?.Definitions?.queryArtistOverview],['Metadados de álbuns',!!(sp.GraphQL?.Definitions?.getAlbum || sp.GraphQL?.Definitions?.queryAlbumTracks)]].map(([name,available])=>({name,status:available?200:0,detail:available?'Integração encontrada no Spotify instalado':'Indisponível nesta versão'})),restricted:[]};service.checkpoint();return data.capabilities;
+    data.capabilities={checkedAt:now(),results:[[rwText("Native player"),!!(sp.Player?.playUri||sp.Platform?.PlayerAPI?.play)],[rwText("Library"),!!sp.Platform?.LibraryAPI?.getTracks],['Playlists',!!sp.Platform?.PlaylistAPI?.getContents],[rwText("Artist metadata"),!!sp.GraphQL?.Definitions?.queryArtistOverview],[rwText("Album metadata"),!!(sp.GraphQL?.Definitions?.getAlbum || sp.GraphQL?.Definitions?.queryAlbumTracks)]].map(([name,available])=>({name,status:available?200:0,detail:available?rwText("Integration available in Spotify Desktop"):rwText("Unavailable in this version")})),restricted:[]};service.checkpoint();return data.capabilities;
   };
   const repeat={off:0,context:1,track:2};
   async function call(action,args={}){
@@ -363,27 +365,27 @@ function createBridge(sp, {Service, seed={}, restored, persist=()=>{}, now=Date.
       switch(action){
         case 'readFollowed':{
           const user=await transport.api('/me',{force:true});
-          if(!data.user?.id||user.id!==data.user.id||user.id!==args.accountId)throw Error('A conta do Spotify mudou. Reabra a biblioteca correta.');
+          if(!data.user?.id||user.id!==data.user.id||user.id!==args.accountId)throw Error(rwText("Spotify account changed. Reopen the matching library."));
           const artists=await readFollowed();
           value={accountId:user.id,artists,total:artists.length};break;
         }
         case 'setActivity':data.realwaveActivityPaused=!!args.paused;value={paused:data.realwaveActivityPaused};break;
         case 'player':value=transport.playerState();break;
         case 'discography':value=await transport.artistDiscography(args.id);service.checkpoint();break;
-        case 'scanPlaylist':{const p=data.playlists.find(p=>p.id===args.id);if(!p)throw Error('Playlist não encontrada.');const result=await transport.all('/playlists/'+p.id+'/items?limit=200&rwScan='+(args.scanId||'current'));const tracks=result.map(x=>service.merge(x.track)).filter(Boolean).map(id=>data.tracks[id]);p.items=tracks.map(t=>({id:t.id}));p.loaded=true;p.access='ok';p.syncedAt=now();service.checkpoint();value={playlist:p,tracks};break;}
+        case 'scanPlaylist':{const p=data.playlists.find(p=>p.id===args.id);if(!p)throw Error(rwText("Playlist not found."));const result=await transport.all('/playlists/'+p.id+'/items?limit=200&rwScan='+(args.scanId||'current'));const tracks=result.map(x=>service.merge(x.track)).filter(Boolean).map(id=>data.tracks[id]);p.items=tracks.map(t=>({id:t.id}));p.loaded=true;p.access='ok';p.syncedAt=now();service.checkpoint();value={playlist:p,tracks};break;}
         case 'finishScan':service.checkpoint();await flush();value=true;break;
         case 'playTarget':{
-          if(!/^[a-zA-Z0-9-]{1,80}$/.test(args.targetId||''))throw Error('Escolha da semana inválida.');
+          if(!/^[a-zA-Z0-9-]{1,80}$/.test(args.targetId||''))throw Error(rwText("Invalid weekly choice."));
           const albums=ListeningPlan.validate(ListeningPlan.visibleAlbums(args.albums,args.kind==='track'||args.showLiveAlbums!==false),{chronological:args.kind==='discography'}),uris=albums.flatMap(a=>a.tracks.map(t=>'spotify:track:'+t.id));
           const pages=[];for(let i=0;i<uris.length;i+=500)pages.push({items:uris.slice(i,i+500).map((uri,n)=>({uri,uid:'realwave-focus-'+(i+n)}))});
-          const index=args.trackId?uris.indexOf('spotify:track:'+args.trackId):0;if(index<0)throw Error('Faixa fora desta escuta.');
-          value=await transport.need(sp.Platform.PlayerAPI,'play')({uri:'spotify:app:realwave:focus:'+args.targetId,pages,metadata:{context_description:'Escuta da semana · RealWave'}},{featureIdentifier:'realwave',viewURI:'spotify:app:realwave'},{shuffle:false,repeat:0,skipTo:{index}});
+          const index=args.trackId?uris.indexOf('spotify:track:'+args.trackId):0;if(index<0)throw Error(rwText("Track outside this selection."));
+          value=await transport.need(sp.Platform.PlayerAPI,'play')({uri:'spotify:app:realwave:focus:'+args.targetId,pages,metadata:{context_description:rwText("Weekly listening · RealWave")}},{featureIdentifier:'realwave',viewURI:'spotify:app:realwave'},{shuffle:false,repeat:0,skipTo:{index}});
           if(Number.isFinite(args.positionMs)&&args.positionMs>0){const uri=uris[index],duration=albums.flatMap(a=>a.tracks)[index],ms=Math.min(args.positionMs,(duration.duration_ms||duration.duration)-1000);let confirmed=false;for(let attempt=0;attempt<40;attempt++){const state=transport.playerState();if(state?.item?.uri===uri&&state.context_uri==='spotify:app:realwave:focus:'+args.targetId){confirmed=true;break;}await new Promise(resolve=>setTimeout(resolve,150));}if(confirmed&&ms>0){try{await transport.need(p,'seek')(Math.round(ms));}catch{confirmed=false;}}value={resumedAt:confirmed?Math.max(0,ms):0,positionConfirmed:confirmed};}break;
         }
         case 'playTracks':{
-          const uris=[...new Set((args.uris||[]).filter(uri=>/^spotify:track:[A-Za-z0-9]{22}$/.test(uri)))];if(!uris.length)throw Error('Nenhuma faixa confirmada para reproduzir.');
+          const uris=[...new Set((args.uris||[]).filter(uri=>/^spotify:track:[A-Za-z0-9]{22}$/.test(uri)))];if(!uris.length)throw Error(rwText("No confirmed tracks to play."));
           const pages=[];for(let i=0;i<uris.length;i+=500)pages.push({items:uris.slice(i,i+500).map((uri,n)=>({uri,uid:'realwave-'+(i+n)}))});
-          value=await transport.need(sp.Platform.PlayerAPI,'play')({uri:'spotify:app:realwave:history',pages,metadata:{context_description:'Histórico de indicações · RealWave'}},{featureIdentifier:'realwave',viewURI:'spotify:app:realwave'},{shuffle:!!args.shuffle,repeat:0,...(!args.shuffle?{skipTo:{index:0}}:{})});break;
+          value=await transport.need(sp.Platform.PlayerAPI,'play')({uri:'spotify:app:realwave:history',pages,metadata:{context_description:rwText("Recommendation history · RealWave")}},{featureIdentifier:'realwave',viewURI:'spotify:app:realwave'},{shuffle:!!args.shuffle,repeat:0,...(!args.shuffle?{skipTo:{index:0}}:{})});break;
         }
         case 'play':{
           if(!args.contextUri&&!args.uris?.length){value=await transport.need(p,'play')();break;}
@@ -396,12 +398,12 @@ function createBridge(sp, {Service, seed={}, restored, persist=()=>{}, now=Date.
         }
         case 'nativeQuality':{
           const q=sp.Platform.SettingsAPI?.quality;
-          if(!q?.streamingQuality?.getValue)throw Error('Qualidade de streaming indisponível nesta versão.');
+          if(!q?.streamingQuality?.getValue)throw Error(rwText("Streaming quality unavailable in this version."));
           value={value:await q.streamingQuality.getValue(),formats:await nativeQualityFormats(q),autoAdjust:await q.autoAdjustQuality?.getValue?.(),autoAdjustSupported:typeof q.autoAdjustQuality?.setValue==='function'};break;
         }
         case 'nativeSetQuality':{
           const q=sp.Platform.SettingsAPI?.quality,formats=await nativeQualityFormats(q);
-          if(!formats.some(f=>f.quality===args.value))throw Error('Essa qualidade não está disponível nesta sessão do Spotify. Abra a configuração novamente para ver as opções disponíveis.');
+          if(!formats.some(f=>f.quality===args.value))throw Error(rwText("This quality is unavailable in your Spotify session. Reopen settings to see available options."));
           await transport.need(q.streamingQuality,'setValue')(args.value);
           value={value:await confirmNativeSetting(q.streamingQuality,args.value)};break;
         }
@@ -412,22 +414,22 @@ function createBridge(sp, {Service, seed={}, restored, persist=()=>{}, now=Date.
           value={supported:true,value:await confirmNativeSetting(setting,!!args.enabled)};break;
         }
         case 'lyrics':{
-          const id=args.id||idOf(p.data?.item);if(!/^[A-Za-z0-9]{22}$/.test(id))throw Error('Faixa inválida.');value=await transport.request('lyrics:'+id,async()=>{try{const r=await transport.need(sp.CosmosAsync,'get')('https://spclient.wg.spotify.com/color-lyrics/v2/track/'+id+'?format=json&vocalRemoval=false');return {available:!!r.lyrics,syncType:r.lyrics?.syncType,provider:r.lyrics?.provider,lines:(r.lyrics?.lines||[]).map(l=>({startTimeMs:Number(l.startTimeMs)||0,words:l.words}))};}catch(e){if(Number(e.status||e.statusCode)===429)throw e;return {available:false,lines:[]};}},3600000);break;
+          const id=args.id||idOf(p.data?.item);if(!/^[A-Za-z0-9]{22}$/.test(id))throw Error(rwText("Invalid track."));value=await transport.request('lyrics:'+id,async()=>{try{const r=await transport.need(sp.CosmosAsync,'get')('https://spclient.wg.spotify.com/color-lyrics/v2/track/'+id+'?format=json&vocalRemoval=false');return {available:!!r.lyrics,syncType:r.lyrics?.syncType,provider:r.lyrics?.provider,lines:(r.lyrics?.lines||[]).map(l=>({startTimeMs:Number(l.startTimeMs)||0,words:l.words}))};}catch(e){if(Number(e.status||e.statusCode)===429)throw e;return {available:false,lines:[]};}},3600000);break;
         }
         case 'audioAnalysis':{
-          const uri=args.uri||p.data?.item?.uri;if(!/^spotify:track:[A-Za-z0-9]{22}$/.test(uri||''))throw Error('Faixa inválida.');value=await transport.request('analysis:'+uri,async()=>{try{const r=await transport.need(sp,'getAudioData')(uri);return {available:!!r?.segments?.length,segments:(r?.segments||[]).map(s=>({start:s.start,duration:s.duration,loudness:s.loudness_max,loudnessStart:s.loudness_start,loudnessEnd:s.loudness_end,peakTime:s.loudness_max_time,pitches:s.pitches})),beats:(r?.beats||[]).map(b=>({start:b.start,duration:b.duration}))};}catch(e){if(Number(e.status||e.statusCode)===429)throw e;return {available:false,segments:[]};}},DAY);break;
+          const uri=args.uri||p.data?.item?.uri;if(!/^spotify:track:[A-Za-z0-9]{22}$/.test(uri||''))throw Error(rwText("Invalid track."));value=await transport.request('analysis:'+uri,async()=>{try{const r=await transport.need(sp,'getAudioData')(uri);return {available:!!r?.segments?.length,segments:(r?.segments||[]).map(s=>({start:s.start,duration:s.duration,loudness:s.loudness_max,loudnessStart:s.loudness_start,loudnessEnd:s.loudness_end,peakTime:s.loudness_max_time,pitches:s.pitches})),beats:(r?.beats||[]).map(b=>({start:b.start,duration:b.duration}))};}catch(e){if(Number(e.status||e.statusCode)===429)throw e;return {available:false,segments:[]};}},DAY);break;
         }
         case 'pause':value=await transport.need(p,'pause')();break;
         case 'next':value=await transport.need(p,'next')();break;
         case 'previous':value=await transport.need(p,'back')();break;
-        case 'seek':{const state=transport.playerState();if(!Number.isFinite(args.ms)||!state?.item)throw Error('Posição de reprodução inválida.');if(args.trackId&&args.trackId!==state.item.id)throw Error('A música mudou durante o ajuste.');const ms=Math.max(0,Math.min(Math.round(args.ms),Math.max(0,state.item.duration_ms-1)));value=sp.Platform.PlayerAPI?.seekTo?await sp.Platform.PlayerAPI.seekTo(ms):await transport.need(p,'seek')(ms);break;}
+        case 'seek':{const state=transport.playerState();if(!Number.isFinite(args.ms)||!state?.item)throw Error(rwText("Invalid playback position."));if(args.trackId&&args.trackId!==state.item.id)throw Error(rwText("The song changed during adjustment."));const ms=Math.max(0,Math.min(Math.round(args.ms),Math.max(0,state.item.duration_ms-1)));value=sp.Platform.PlayerAPI?.seekTo?await sp.Platform.PlayerAPI.seekTo(ms):await transport.need(p,'seek')(ms);break;}
         case 'volume':value=await transport.need(p,'setVolume')(Math.max(0,Math.min(1,args.value/100)));break;
         case 'shuffle':value=await transport.need(p,'setShuffle')(!!args.value);break;
         case 'repeat':value=await transport.need(p,'setRepeat')(repeat[args.value] ?? 0);break;
         case 'enqueue':value=await transport.need(sp,'addToQueue')([{uri:args.uri}]);break;
-        case 'devices':value={devices:[{id:'spotify-native',name:'Spotify neste computador',type:'Computer',is_active:true}]};break;
-        case 'transfer':if(args.id!=='spotify-native')throw Error('Selecione outra saída pelo Spotify Connect.');value={ok:true};break;
-        case 'reorder':throw Error('A reordenação ainda precisa ser validada nesta versão do Spotify.');
+        case 'devices':value={devices:[{id:'spotify-native',name:rwText("Spotify on this computer"),type:'Computer',is_active:true}]};break;
+        case 'transfer':if(args.id!=='spotify-native')throw Error(rwText("Choose another output in Spotify Connect."));value={ok:true};break;
+        case 'reorder':throw Error(rwText("Reordering requires validation in this Spotify version."));
         case 'saveLibrary':value=await service.saveLibrary(args);if(args.uris?.[0]?.startsWith('spotify:artist:')){const a=data.artists[idOf(args.uris[0])];if(a)a.followed=true;cache.put('native:following:'+idOf(args.uris[0])+':'+(data.lastSync||0),[true],30000);service.checkpoint();}break;
         case 'nativeSettings':(sp.Platform.History.push||sp.Platform.History.replace).call(sp.Platform.History,'/preferences');value=true;break;
         case 'nativeAudio':{
@@ -441,7 +443,7 @@ function createBridge(sp, {Service, seed={}, restored, persist=()=>{}, now=Date.
         case 'nativeEqEnabled':await transport.need(sp.Platform.EqualizerAPI,'setEnabledState')(!!args.enabled);value=true;break;
         case 'nativeEq':{
           const eq=sp.Platform.EqualizerAPI,filters=await transport.need(eq,'getFilters')();
-          if(!filters.some(f=>f.key===args.key)||!Number.isFinite(args.gain)||Math.abs(args.gain)>12)throw Error('Banda ou ganho de equalização inválido.');
+          if(!filters.some(f=>f.key===args.key)||!Number.isFinite(args.gain)||Math.abs(args.gain)>12)throw Error(rwText("Invalid EQ band or gain."));
           await transport.need(eq,'setFilterGain')(args.key,args.gain);value=true;break;
         }
         case 'leaveSkin':(sp.Platform.History.push||sp.Platform.History.replace).call(sp.Platform.History,'/');value=true;break;

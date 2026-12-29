@@ -1,7 +1,9 @@
 'use strict';
+const rwText=require('../lib/language.cjs');
+
 const {norm,parse,json}=require('./database.cjs');
 const {randomUUID,createHash}=require('node:crypto');
-const DAY=86400000,VERSION='realwave-graph-9';
+const DAY=86400000,VERSION='realwave-graph-10';
 const {distribute}=require('../lib/genre-navigation.cjs');
 const sum=a=>a.reduce((n,v)=>n+v,0);
 const recordingKey=t=>t.isrc || norm(t.name).replace(/\b(remastered?|remaster)\s*\d*/g,'').trim()+'|'+norm(t.artist_name);
@@ -89,11 +91,12 @@ function referenceModel(db,profile,artists,byId,identify){
 function buildModel(db,accountId,now=Date.now()){
   const library=db.followedArtists(accountId),members=new Set(library.map(a=>a.id));
   const fields='a.id,a.name,a.name_key,a.spotify_id,a.mbid,a.country,a.image,a.listeners,a.debut_date,a.discography_complete,a.identity_confidence,a.updated_at';
-  const rows=db.all(`SELECT ${fields} FROM artists a JOIN (SELECT DISTINCT artist_id FROM artist_genres WHERE kind='genre' UNION SELECT artist_id FROM artist_overrides WHERE account_id=?) g ON g.artist_id=a.id`,accountId),byId=new Map([...rows,...library].map(a=>[a.id,a])),artists=[...byId.values()];
+  const rows=db.all(`SELECT ${fields} FROM artists a JOIN (SELECT DISTINCT artist_id FROM artist_genres WHERE kind='genre' UNION SELECT target_id FROM similarities UNION SELECT artist_id FROM similarities UNION SELECT artist_id FROM artist_overrides WHERE account_id=?) g ON g.artist_id=a.id`,accountId),byId=new Map([...rows,...library].map(a=>[a.id,a])),artists=[...byId.values()];
   const index=db.genreIndex(accountId),genres=new Map(artists.map(a=>[a.id,(index.get(a.id)||[]).map(g=>g.name_key)])),genreNames=new Map([...index.values()].flat().map(g=>[g.name_key,g.name]));
   const tasteProfile=require('./taste.cjs').profile(db,accountId,{library,artists,index,now}),{recent,lastPlayed,taste,historyAvailable,genreSignal,weights}=tasteProfile;if(genreSignal.name)genreSignal.name=genreNames.get(genreSignal.name)||genreSignal.name;
   const evidenceCache=new Map(),evidence=id=>{if(!evidenceCache.has(id))evidenceCache.set(id,tasteProfile.evidence(id));return evidenceCache.get(id);},affinity=id=>evidence(id).score,identify=require('./identity.cjs').index(db),ready=id=>!!identify(byId.get(id));
-  const followed=new Set(library.map(a=>a.id)),followedNative=new Set(library.map(a=>a.spotify_id).filter(Boolean)),heardNative=new Set([...lastPlayed.keys()].map(id=>identify(byId.get(id))).filter(Boolean)),known=id=>members.has(id)||followedNative.has(identify(byId.get(id))),observed=id=>lastPlayed.has(id)||heardNative.has(identify(byId.get(id)));
+  for(const [id,seed] of tasteProfile.seeds)if(seed.liked||seed.album||seed.playlist)members.add(id);
+  const followed=new Set(library.map(a=>a.id)),followedNative=new Set([...members].map(id=>identify(byId.get(id))).filter(Boolean)),heardNative=new Set([...lastPlayed.keys()].map(id=>identify(byId.get(id))).filter(Boolean)),known=id=>members.has(id)||followedNative.has(identify(byId.get(id))),observed=id=>lastPlayed.has(id)||heardNative.has(identify(byId.get(id)));
   const reference=referenceModel(db,tasteProfile,artists,byId,identify);
   const candidate=a=>({...a,referenceScores:reference.scores(a),spotify_id:identify(a)||null,nativeVerified:!!identify(a),affinityEvidence:evidence(a.id),genres:(genres.get(a.id)||[]).map(g=>genreNames.get(g)||g),followed:known(a.id),known:known(a.id),followedReference:true});
   let trackArtists,popularTracks;
@@ -103,7 +106,7 @@ function playlistRecommendations(db,accountId,playlistId,model,limit=8){
   const playlist=db.get('SELECT * FROM playlists WHERE account_id=? AND (spotify_id=? OR id=?)',accountId,playlistId,playlistId);if(!playlist||playlist.owner_id!==accountId)return null;
   const items=db.all(`SELECT t.* FROM playlist_items p JOIN tracks t ON t.id=p.track_id WHERE p.playlist_id=? AND p.sync_id=(SELECT p2.sync_id FROM playlist_items p2 JOIN syncs s ON s.id=p2.sync_id WHERE p2.playlist_id=? ORDER BY s.started_at DESC LIMIT 1) ORDER BY p.position`,playlist.id,playlist.id);
   const keys=new Set(items.flatMap(t=>[recordingKey(t),norm(t.name)+'|'+norm(t.artist_name)])),seedIds=new Set(items.map(t=>t.id)),artists=new Map(),genreWeights=new Map(),titleArtists=new Map();
-  for(const t of items)for(const id of model.trackArtists.get(t.id)||[]){artists.set(id,(artists.get(id)||0)+1);for(const g of model.genres.get(id)||[])genreWeights.set(g,(genreWeights.get(g)||0)+1);if(!titleArtists.has(norm(t.name)))titleArtists.set(norm(t.name),new Set());titleArtists.get(norm(t.name)).add(id);}
+  for(const t of items)for(const id of model.trackArtists.get(t.id)||[]){artists.set(id,(artists.get(id)||0)+1);for(const g of (model.genres.get(id)||[]).map(require('./taste.cjs').canonical))genreWeights.set(g,(genreWeights.get(g)||0)+1);if(!titleArtists.has(norm(t.name)))titleArtists.set(norm(t.name),new Set());titleArtists.get(norm(t.name)).add(id);}
   const topGenres=[...genreWeights.entries()].sort((a,b)=>b[1]-a[1]).slice(0,6).map(x=>x[0]);
   const brief=require('./curator-refinements.cjs').brief(db,accountId,playlist.spotify_id||playlist.id),hasIntent=!!(brief?.description||playlist.description),candidates=[];
   const contextTracks=hasIntent&&artists.size?db.all('SELECT DISTINCT t.* FROM tracks t JOIN track_artists a ON a.track_id=t.id WHERE a.artist_id IN ('+[...artists].map(()=>'?').join(',')+') ORDER BY t.listeners DESC,t.id LIMIT 3000',...[...artists.keys()]):[];
@@ -111,11 +114,12 @@ function playlistRecommendations(db,accountId,playlistId,model,limit=8){
   for(const t of pool){
     if(seedIds.has(t.id)||keys.has(recordingKey(t))||keys.has(norm(t.name)+'|'+norm(t.artist_name)))continue;
     const ids=model.trackArtists.get(t.id)||[];if(ids.some(id=>titleArtists.get(norm(t.name))?.has(id)))continue;
-    const gs=[...new Set(ids.flatMap(id=>model.genres.get(id)||[]))],style=overlap(topGenres,gs),familiar=ids.some(id=>artists.has(id));
+    const personal=Math.min(1,Math.max(0,...ids.map(id=>model.affinity(id))));
+    const gs=[...new Set(ids.flatMap(id=>model.genres.get(id)||[]).map(require('./taste.cjs').canonical))],style=overlap(topGenres,gs),familiar=ids.some(id=>artists.has(id));
     if((!style&&!familiar)||!hasIntent&&!ids.some(id=>model.affinity(id)>0))continue;
     const popularity=t.popularity_rank?1/Math.sqrt(t.popularity_rank):Math.min(1,Math.log1p(t.listeners||0)/16);
     const resolved=db.get('SELECT payload FROM track_resolutions WHERE source_id=? ORDER BY rowid DESC LIMIT 1',t.id),native=resolved?parse(resolved.payload):null;
-    candidates.push({...t,...(native?{spotify_id:native.spotify_id,duration_ms:native.duration_ms,image:native.image,album_spotify_id:native.album_spotify_id,album_name:native.album_name}:{}),artistIds:ids,genres:gs,score:style*(hasIntent?.75:.65)+(familiar ? .2 : 0)+popularity*(hasIntent?.05:.15),evidence:{genres:gs.filter(g=>topGenres.includes(g)),sameArtist:familiar,popularityRank:t.popularity_rank,listeners:t.listeners,source:t.source,url:t.source_url}});
+    candidates.push({...t,...(native?{spotify_id:native.spotify_id,duration_ms:native.duration_ms,image:native.image,album_spotify_id:native.album_spotify_id,album_name:native.album_name}:{}),artistIds:ids,genres:gs,score:style*(hasIntent?.75:.65)+(familiar ? .2 : 0)+personal*.1+popularity*.05,evidence:{genres:gs.filter(g=>topGenres.includes(g)),sameArtist:familiar,popularityRank:t.popularity_rank,listeners:t.listeners,source:t.source,url:t.source_url}});
   }
   candidates.sort((a,b)=>b.score-a.score);
   const picked=[],recordings=new Set(),perArtist=new Map();for(const t of candidates){if(recordings.has(recordingKey(t)))continue;const id=t.artistIds[0]||t.artist_name;if((perArtist.get(id)||0)>=(hasIntent&&limit>3?8:2))continue;perArtist.set(id,(perArtist.get(id)||0)+1);recordings.add(recordingKey(t));picked.push(t);if(picked.length===limit)break;}
@@ -165,7 +169,10 @@ function generate(db,accountId,{now=Date.now(),cadenceDays=4,force=false,persist
   const releases=arrange(rotate(diverse(require('./insights.cjs').verified(db,diverse(latest,90,a=>norm(a.name)+'|'+a.artist_id)),90),cost)),worthy=arrange(require('./discovery.cjs').diverseAlbums(require('./insights.cjs').verified(db,acclaimed),m,mixSettings?60:12),12);
   const artistSections={weeklyMix:mix,rediscover,newArtists:newcomers,outsideMainstream:niche};
   const sections=chooseSections(artistSections,mixSettings);
-  const result={id:randomUUID(),mixSettings,referenceArtists:m.reference.references,followedSignature,version:VERSION,accountId,createdAt:now,nextRefreshAt:now+cadenceDays*DAY,revision,historyAvailable:m.historyAvailable,genreSignal:m.genreSignal,genres:m.weights.map(([name,weight])=>({name,weight})),artistSections,artistCandidates:arrange(diverse([...newcomers.filter(a=>!a.nativeVerified).slice(0,32),...niche.filter(a=>!a.nativeVerified).slice(0,32),...fresh.filter(a=>!a.nativeVerified)],mixSettings?1000:100),100),tasteDiagnostics:m.tasteProfile.diagnostics,...sections,newReleases:releases.slice(0,18),releaseCandidates:diverse(latest,90,a=>norm(a.name)+'|'+a.artist_id),worthy,worthyCandidates:acclaimed,highlights:require('./insights.cjs').spotlight(db,releases,now),playlists,coverage:{libraryArtists:m.library.length,withGenres:m.library.filter(a=>m.genres.get(a.id)?.length).length,observedArtists:m.lastPlayed.size},limits:{history:'Ausência de histórico não comprova 90 dias sem ouvir.',newArtists:'Primeiro álbum exige discografia completa e data confirmada.',worthy:'Avaliações da comunidade não são prêmios nem críticas profissionais.'}};
+  const result={id:randomUUID(),mixSettings,referenceArtists:m.reference.references,followedSignature,version:VERSION,accountId,createdAt:now,nextRefreshAt:now+cadenceDays*DAY,revision,historyAvailable:m.historyAvailable,genreSignal:m.genreSignal,genres:m.weights.map(([name,weight])=>({name,weight})),artistSections,artistCandidates:arrange(diverse([...newcomers.filter(a=>!a.nativeVerified).slice(0,32),...niche.filter(a=>!a.nativeVerified).slice(0,32),...fresh.filter(a=>!a.nativeVerified)],mixSettings?1000:100),100),tasteDiagnostics:m.tasteProfile.diagnostics,...sections,newReleases:releases.slice(0,18),releaseCandidates:diverse(latest,90,a=>norm(a.name)+'|'+a.artist_id),worthy,worthyCandidates:acclaimed,highlights:require('./insights.cjs').spotlight(db,releases,now),playlists,coverage:{libraryArtists:m.library.length,withGenres:m.library.filter(a=>m.genres.get(a.id)?.length).length,observedArtists:m.lastPlayed.size},limits:{history:rwText("Missing history cannot establish a 90-day gap."),newArtists:rwText("Debuts require a complete discography and confirmed date."),worthy:rwText("Community ratings are distinct from awards and reviews.")}};
+  // Empty pools during initial enrichment should not be cached for days.
+  if(!mix.length&&!newcomers.length&&!niche.length&&!rediscover.length)
+    result.nextRefreshAt=Math.min(result.nextRefreshAt,now+10*60000);
   if(persist)saveRun(db,result);
   return result;
 }

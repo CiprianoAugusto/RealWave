@@ -6,6 +6,6 @@ root.addEventListener('click',async event=>{
  await rwData.request('/v1/settings',{method:'POST',body:{activityPaused}});
 
  await rwData.refresh();rwStatus=rwData.status;render();
- toast(activityPaused?'RealWave pausado. Sua música continua.':'Atividade do RealWave retomada.');
+ toast(activityPaused?rwText("RealWave paused. Music keeps playing."):rwText("RealWave resumed."));
  }catch(error){toast(error.message);button.disabled=false;}
 });

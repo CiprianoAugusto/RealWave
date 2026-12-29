@@ -1,0 +1,121 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const {Database}=require('../backend/database.cjs'),R=require('../backend/recommend.cjs');
+const prefs=require('../backend/preferences.cjs'),nav=require('../lib/genre-navigation.cjs');
+const account='listener',user={id:account};
+const artist=n=>({id:String(n).padStart(22,'0'),name:'Artist '+n});
+const track=(i,n)=>({id:artist(1000+i).id,name:'Track '+i,artists:[artist(n)]});
+function setup(t,snapshot={}){
+ const db=new Database(':memory:');t.after(()=>db.close());
+ const {syncId}=db.startSync({user,...snapshot});db.finishSync(syncId);
+ const tag=(n,...genres)=>{
+   const a=db.ensureArtist(artist(n));
+   const raw=db.raw('musicbrainz',a.id,'artist','',{},100000);
+   db.addGenres(a.id,genres,'musicbrainz',raw);
+   return a.id;
+ };
+ return {db,tag};
+}
+const liked=Array.from({length:40},(_,i)=>track(i,1+i%2));
+const snapshot={tracks:liked,likedIds:liked.map(t=>t.id)};
+function listen(db,now){
+ for(let i=0;i<120;i++)db.history({accountId:account,trackId:liked[i%40].id,
+  artists:liked[i%40].artists,startedAt:now-Math.floor(i/30)*R.DAY-(i%30+1)*300000,listenedMs:300000});
+}
+test('likes alone create a balanced personal mix without ChatGPT or follows',t=>{
+ const {db,tag}=setup(t,snapshot);
+ tag(1,'pagode');tag(2,'K-pop');tag(3,'jazz');
+ for(let i=10;i<24;i++)tag(i,'pagode');
+ const k=tag(30,'kpop');
+ const m=R.buildModel(db,account),run=R.generate(db,account);
+ assert.equal(m.tasteProfile.seeds.get('spotify:'+artist(1).id).liked,20);
+ assert.equal(m.taste.get('k pop'),.5);assert.equal(m.taste.get('pagode'),.5);
+ assert.equal(run.weeklyMix.length,12);
+ assert.ok(run.weeklyMix.some(a=>a.id===k));assert.ok(run.weeklyMix.every(a=>!a.genres.includes('jazz')));
+ assert.ok(run.weeklyMix.every(a=>a.affinityEvidence.referenceArtist));
+ assert.equal(R.buildModel(db,'other').taste.size,0);
+});
+test('sustained listening outweighs a single old follow, with or without likes',t=>{
+ for(const base of [snapshot,{}]){
+   const {db,tag}=setup(t,{...base,artists:[{...artist(3),followed:true}]});
+   tag(1,'pagode');tag(2,'kpop');tag(3,'jazz');
+   const k=tag(10,'K-pop'),p=tag(11,'pagode'),j=tag(12,'jazz'),now=Date.now();
+   listen(db,now);
+   const model=R.buildModel(db,account,now);
+   assert.ok(model.affinity(k)>model.affinity(j)&&model.affinity(p)>model.affinity(j));
+   assert.ok(model.tasteProfile.diagnostics.historyWeight>.7);
+   assert.ok(model.taste.get('jazz')<=.15+1e-8);
+ }
+});
+test('owned playlists and saved albums are seeds, external playlists are not',t=>{
+ const {db,tag}=setup(t);
+ const {syncId}=db.startSync({user,albums:[{id:artist(80).id,name:'First',artists:[artist(1)]}]});
+ for(const i of [2,3])db.importPlaylist(syncId,{id:'p'+i,name:'List '+i,owner:i===2?user:{id:'someone'}},[track(i,i)]);
+ db.finishSync(syncId);
+ tag(1,'풍류');tag(2,'pagode');tag(3,'jazz');
+ const p=tag(5,'pagode romântico'),unknown=tag(6,'풍류'),j=tag(7,'jazz');
+ const model=R.buildModel(db,account);
+ assert.ok(model.affinity(unknown)>0);assert.ok(model.affinity(p)>0);assert.equal(model.affinity(j),0);
+ assert.equal(nav.normalize('풍류'),'풍류');
+});
+test('independent co-tags and artist links open new paths, a single crossover does not',t=>{
+ const {db,tag}=setup(t,{artists:[{...artist(1),followed:true}]});
+ const seed=tag(1,'style a'),related=tag(2,'style b'),rare=tag(3,'style c');
+ for(let i=10;i<14;i++)tag(i,'style a','style b');
+ tag(15,'style a','style c');
+ const edge=tag(20,'style d'),raw=db.raw('listenbrainz',seed,'similar','',{},123);
+ db.run('INSERT INTO similarities VALUES(?,?,?,?,?)',seed,edge,'listenbrainz',.94,raw);
+ const m=R.buildModel(db,account);
+ assert.equal(m.tasteProfile.evidence(edge).reason,'similar_artist');
+ assert.equal(m.tasteProfile.evidence(related).reason,'related_style');
+ assert.equal(m.affinity(rare),0);
+});
+test('one to five controls, exact rounding, and return to automatic preferences',t=>{
+ const {db,tag}=setup(t,snapshot);tag(1,'pagode');tag(2,'kpop');listen(db,Date.now());
+ for(let n=1;n<=5;n++){
+  const rows=nav.mixFor(Array.from({length:n},(_,i)=>['style '+i,i+1]));
+  assert.equal(rows.length,n);assert.ok(nav.validMix(nav.adjustMix(rows,0,63)));
+ }
+ const rows=prefs.view(db,account).mixRows;
+ const saved=prefs.saveMix(db,account,nav.adjustMix(rows,0,80),0);
+ assert.equal(R.buildModel(db,account).tasteProfile.mixSettings[0].percent,80);
+ assert.equal(prefs.saveMix(db,account,null,saved.revision).mix,undefined);
+ assert.equal(R.buildModel(db,account).tasteProfile.mixSettings[0].percent,50);
+});
+test('incremental imports refresh evidence without reviving old albums or likes',t=>{
+ const {db,tag}=setup(t,snapshot);tag(1,'pagode');tag(2,'Kpop');
+ const lib=require('../backend/library.cjs');
+ for(const ids of [snapshot.likedIds,[liked[0].id]]){
+  const plan=lib.plan(db,{user,tracks:liked,likedIds:ids,playlists:[]});
+  db.finishSync(plan.syncId);
+  assert.equal(R.buildModel(db,account).taste.size,ids.length===1?1:2);
+ }
+});
+test('the portable extension loads in both locales without a private connection',()=>{
+ const vm=require('node:vm'),source=require('../installer/start.cjs').buildTemplate();
+ const marker='// Portable builds';
+ assert.ok(source.includes(marker));
+ for(const [language,tab,group] of [['pt-BR','Descobrir','Música brasileira'],['en-US','Discover','Brazilian music'],['ja-JP','Discover','Brazilian music']]){
+   const context={navigator:{language},setInterval:()=>0,URL,TextEncoder,Intl};
+   vm.runInNewContext(source.replace(marker,'globalThis.check={html:REALWAVE_HTML,nav:RealWaveGenres,connection:REALWAVE_DATA_CONNECTION,translate:rwText};'+marker),context);
+   const {html,nav,connection,translate}=context.check;
+   assert.ok(html.includes('>'+tab+'<'));
+   assert.equal(nav.family('pagode'),group);
+   assert.equal(connection,null);
+   assert.equal(translate('Your discovery mix'),language==='pt-BR'?'Seu mix de descobertas':'Your discovery mix');
+   assert.match(require('../backend/curator-prompts.cjs').instructions('review',language),new RegExp('in '+(language==='pt-BR'?'Brazilian Portuguese':'English')));
+ }
+});
+test('local picks remain visible before AI review and returned IDs are restricted to eligible candidates',t=>{
+ const {db,tag}=setup(t,snapshot);
+ tag(1,'pagode');tag(2,'K-pop');const match=tag(3,'pagode');const stranger=tag(4,'jazz');
+ const C=require('../backend/curator-v11.cjs');
+ const curator=new C.Curator(db,{status:()=>({configured:false})},{settings:()=>({})});
+ curator.stop();
+ const feed=curator.feed(account);
+ assert.equal(feed.weeklyMix[0].id,match);
+ assert.equal(db.get('SELECT COUNT(*) n FROM curator_tasks').n,0);
+ assert.throws(()=>curator.profileTask(account,true));
+ const output=C.validate('weeklyMix',{picks:[{id:stranger},{id:match},{id:match}]},{candidates:feed.weeklyMix});
+ assert.deepEqual(output.picks.map(p=>p.id),[match]);
+});

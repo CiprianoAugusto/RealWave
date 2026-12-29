@@ -13,7 +13,7 @@ assert re.findall(rb'const REALWAVE_SEED=(.*?);',extension) == [b'{"audit":[],"o
 common = {'realwave.js': extension, 'package.json': json.dumps({
     k: package[k] for k in ('name','productName','version','private')
 }).encode()}
-for name in ['installer/start.cjs','installer/prepare.cjs','lib/genre-navigation.cjs','lib/listening-plan.cjs']:
+for name in ['installer/start.cjs','installer/prepare.cjs','lib/language.cjs','lib/genre-navigation.cjs','lib/listening-plan.cjs']:
     common[name] = (root/name).read_bytes()
 # Follow only backend module references. No builds, runtime, exports or profiles.
 def include(name):
@@ -27,41 +27,56 @@ def include(name):
 include('server.cjs')
 assert 'backend/graph-thread.cjs' in common
 def guide(arch, launcher):
-    name, requirement, link = {
-        'x64': ('Mac Intel', 'Use o instalador Intel (x86_64) ou universal.', 'https://spotify.br.uptodown.com/mac/versions'),
-        'arm64': ('Mac Apple Silicon', 'Use o instalador Apple Silicon (arm64) ou universal.', 'https://spotify.br.uptodown.com/mac/versions'),
-        'win': ('Windows x64', 'Use o instalador .exe x64 por usuário, fora da Microsoft Store.', 'https://spotify.br.uptodown.com/windows/versions'),
+    name, requirement, os_name = {
+        'x64': ('Mac Intel', 'Choose the Intel (x86_64) or universal installer.', 'mac'),
+        'arm64': ('Mac Apple Silicon', 'Choose the Apple Silicon (arm64) or universal installer.', 'mac'),
+        'win': ('Windows x64', 'Choose the direct x64 .exe installer outside the Microsoft Store.', 'windows'),
     }[arch]
-    legacy = ('No macOS 11 Big Sur com Spotify 1.2.66.447 já funcionando, mantenha essa versão. '
-              'O RealWave seleciona o Spicetify 2.40.11 para ela.\n\n') if arch == 'x64' else ''
+    legacy = ('On macOS 11 Big Sur, keep your existing working Spotify 1.2.66.447 installation. '
+              'RealWave selects Spicetify 2.40.11 for it.\n\n') if arch == 'x64' else ''
     text = f"""RealWave {version} | {name}
 
-Qual Spotify usar?
+Getting started
 
-{legacy}O Spotify 1.3.9 é a referência de compatibilidade do Spicetify 2.46.7
-nos sistemas recentes. No Spotify 1.3.14.3042, verificamos a montagem
-da interface. A reprodução nativa ainda precisa de validação.
-Se o RealWave já funciona, evite voltar a uma versão antiga só por esse motivo.
+1. Install Spotify Desktop, sign in and quit the app completely.
+   If upgrading RealWave, restart your computer before opening the new package.
+2. Extract the entire RealWave folder. Keep all files together.
+3. Open "{launcher}" while online. It downloads and verifies Node.js and
+   Spicetify, sets up RealWave and opens Spotify. The first sync starts automatically.
+4. Use the same launcher after restarting your computer or updating Spotify.
+   Switch views with {'Alt' if arch=='win' else 'Option'} + Shift + W.
 
-Spotify no Uptodown | Histórico de versões
-{link}
+RealWave uses Portuguese or English according to your language settings.
+
+ChatGPT and web research
+
+The mix, map, listening history and basic playlist matching work without ChatGPT.
+In Settings, use Continue with ChatGPT and enable background curation for written
+profiles, AI reviews and explanations. Enable web research for new Global Radar
+editions, artist studies, editorial sources, researched anniversaries and checks
+against custom playlist instructions. Without these options some sections may be
+empty or show saved results. Relevant musical context is sent to ChatGPT when
+enabled. Account limits apply. See https://github.com/CiprianoAugusto/RealWave
+
+Spotify compatibility
+
+{legacy}Spotify 1.3.9 is the reference for Spicetify 2.46.7 on newer systems.
+Previous checks assembled the interface with Spotify 1.3.14.3042 files.
+Native playback still needs validation on each platform.
+Prefer an official supported Spotify build when it works.
+https://www.spotify.com/download/other/
+
+Uptodown version archive
+https://spotify.en.uptodown.com/{os_name}/versions
 
 {requirement}
-O Uptodown é um arquivo de terceiros. As versões disponíveis podem mudar.
-Antes de instalar, confira o número da versão e a arquitetura do arquivo.
-Versões antigas podem deixar de receber correções de segurança.
+Uptodown is a third-party archive. Check the version and architecture.
+Older versions may lack security updates.
 
-Como iniciar
+Restoring the original interface
 
-1. Instale o Spotify, entre na sua conta e encerre-o pelo menu Sair.
-2. Extraia a pasta inteira do RealWave. Mantenha os arquivos juntos.
-3. Com internet, abra "{launcher}". O comando baixa e verifica
-   o Node.js e o Spicetify, prepara o RealWave e abre o Spotify.
-4. Use o mesmo comando após reiniciar o computador ou atualizar o Spotify.
-
-Para alternar entre o RealWave e o Spotify, pressione {'Alt' if arch=='win' else 'Option'} + Shift + W.
-Para restaurar o Spotify, feche o aplicativo e execute na pasta extraída
-{'no Prompt de Comando' if arch=='win' else 'no Terminal'}
+Quit Spotify and run this command from the extracted folder in
+{'Command Prompt' if arch=='win' else 'Terminal'}
 
     "{'' if arch=='win' else './'}{launcher}" --restore
 """
@@ -72,10 +87,10 @@ dest.mkdir(exist_ok=True)
 for system,arch in [('Mac-Intel','x64'), ('Mac-Apple-Silicon','arm64'), ('Windows-x64','win')]:
     files=common.copy()
     if arch=='win':
-        launcher='Iniciar RealWave.cmd'
+        launcher='Start RealWave.cmd'
         files[launcher]=(root/launcher).read_text().replace('\n','\r\n').encode('ascii')
     else:
-        launcher='Iniciar RealWave.command'
+        launcher='Start RealWave.command'
         files[launcher]=(root/launcher).read_text().replace('target=auto','target='+arch).encode()
         subprocess.run(['zsh','-n'],input=files[launcher],check=True)
     files['README.txt']=guide(arch, launcher)
@@ -84,7 +99,7 @@ for system,arch in [('Mac-Intel','x64'), ('Mac-Apple-Silicon','arm64'), ('Window
     with zipfile.ZipFile(out,'w') as z:
         for name,data in sorted(files.items()):
             if re.search(rb'/Users/|@gmail\.com|spotify:(track|playlist|artist):[a-zA-Z0-9]{22}|-----BEGIN [A-Z ]*PRIVATE KEY-----',data):
-                raise ValueError('Revisar dados em '+name)
+                raise ValueError('Check for personal data in '+name)
             info=zipfile.ZipInfo(folder+'/'+name)
             info.create_system=3
             info.external_attr=(0o100755 if name.endswith('.command') else 0o100644)<<16

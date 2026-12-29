@@ -1,4 +1,6 @@
 'use strict';
+const rwText=require('../lib/language.cjs');
+
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),{timingSafeEqual}=require('node:crypto');
 require('./activity.cjs').install(require('./config.cjs').settings);
 const {Database}=require('./database.cjs'),{Providers}=require('./providers.cjs'),{Worker}=require('./worker.cjs');
@@ -23,7 +25,7 @@ function createServer({db,connection,settings=config.settings,saveSettings=confi
     const cadenceDays=settings().cadenceDays||4;
     let prepared;
     if(graphs?.thread)try{prepared=await graphs.thread(account,{now:Date.now(),cadenceDays},'recommendations');}
-    catch{if(settings().activityPaused)throw Error('Preferências salvas. Retome a atividade para renovar as sugestões.');}
+    catch{if(settings().activityPaused)throw Error(rwText("Preferences saved. Resume activity to refresh recommendations."));}
     if(require('./preferences.cjs').read(db,account).revision!==revision)return;
     if(prepared)require('./recommend.cjs').saveRun(db,prepared);
     if(!ai?.invalidate(account,undefined,prepared)&&!prepared)generate(db,account,{force:true,cadenceDays});
@@ -41,26 +43,26 @@ function createServer({db,connection,settings=config.settings,saveSettings=confi
     const origin=req.headers.origin,host=(req.headers.host||'').split(':')[0];
     res.setHeader('Content-Type','application/json; charset=utf-8');res.setHeader('Cache-Control','no-store');
     const send=(status,value)=>{res.statusCode=status;res.end(JSON.stringify(value));};
-    if(!['127.0.0.1','localhost'].includes(host)||origin&&!origins.has(origin)){send(403,{error:'Origem não permitida.'});return;}
+    if(!['127.0.0.1','localhost'].includes(host)||origin&&!origins.has(origin)){send(403,{error:rwText("Origin denied.")});return;}
     if(origin){res.setHeader('Access-Control-Allow-Origin',origin);res.setHeader('Vary','Origin');}
     res.setHeader('Access-Control-Allow-Headers','Content-Type, X-RealWave-Token');res.setHeader('Access-Control-Allow-Methods','GET,POST,OPTIONS');
     if(req.method==='OPTIONS'){res.statusCode=204;res.end();return;}
     const url=new URL(req.url,'http://127.0.0.1'),p=url.pathname,accountId=url.searchParams.get('accountId');
-    if(p==='/health'&&req.method==='GET'){send(200,{service:'realwave-data',version:'0.16.0'});return;}
+    if(p==='/health'&&req.method==='GET'){send(200,{service:'realwave-data',version:require('../package.json').version});return;}
     if(p==='/auth/chatgpt/callback'&&req.method==='GET'&&chatgpt){
       res.setHeader('Content-Type','text/html; charset=utf-8');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'");
-      try{await chatgpt.completeLogin(url.searchParams);res.end('<!doctype html><meta charset="utf-8"><title>RealWave · ChatGPT</title><style>body{background:#101b17;color:#ecf8f1;font:20px system-ui;padding:10vh 12vw}h1{color:#70dda8}</style><h1>ChatGPT conectado ao RealWave</h1><p>Você pode voltar ao Spotify. A curadoria será preparada em segundo plano.</p>');chatgpt.initializeModel().then(()=>ai?.schedule()).catch(()=>chatgpt.fail('A conta foi conectada. Escolha um modelo disponível nas configurações para ativar a curadoria.'));}
-      catch{res.statusCode=400;res.end('<!doctype html><meta charset="utf-8"><title>RealWave</title><h1>Não foi possível concluir a conexão</h1><p>Volte às configurações do RealWave e inicie o login novamente.</p>');}return;
+      try{await chatgpt.completeLogin(url.searchParams);res.end(('<!doctype html><meta charset="utf-8"><title>RealWave · ChatGPT</title><style>body{background:#101b17;color:#ecf8f1;font:20px system-ui;padding:10vh 12vw}h1{color:#70dda8}</style><h1>'+rwText("ChatGPT connected to RealWave")+'</h1><p>'+rwText("Return to Spotify. Curation will run in the background.")+'</p>'));chatgpt.initializeModel().then(()=>ai?.schedule()).catch(()=>chatgpt.fail(rwText("Account connected. Select an available model in Settings to enable curation.")));}
+      catch{res.statusCode=400;res.end(('<!doctype html><meta charset="utf-8"><title>RealWave</title><h1>'+rwText("Connection failed")+'</h1><p>'+rwText("Return to RealWave settings and start sign-in again.")+'</p>'));}return;
     }
-    if(!authenticate(req.headers['x-realwave-token'])){send(401,{error:'Conexão local não autorizada.'});return;}
+    if(!authenticate(req.headers['x-realwave-token'])){send(401,{error:rwText("Local connection unauthorized.")});return;}
     try{
       let body={};if(req.method==='POST'){
         if(!req.headers['content-type']?.startsWith('application/json')){send(415,{error:'Use JSON.'});return;}
-        let size=0,chunks=[];for await(const chunk of req){size+=chunk.length;if(size>32*1024*1024){send(413,{error:'Envie a biblioteca em lotes menores.'});return;}chunks.push(chunk);}body=JSON.parse(Buffer.concat(chunks).toString()||'{}');
+        let size=0,chunks=[];for await(const chunk of req){size+=chunk.length;if(size>32*1024*1024){send(413,{error:rwText("Send the library in smaller batches.")});return;}chunks.push(chunk);}body=JSON.parse(Buffer.concat(chunks).toString()||'{}');
       }
-      if(p==='/v1/chatgpt/status'&&req.method==='GET'&&chatgpt){const status=chatgpt.status();send(200,status.musicAccountId&&status.musicAccountId!==accountId?{connected:false,configured:false,error:'Esta conexão pertence a outra biblioteca.'}:{...status,...(ai&&accountId?{curationState:ai.status(accountId)}:{})});return;}
+      if(p==='/v1/chatgpt/status'&&req.method==='GET'&&chatgpt){const status=chatgpt.status();send(200,status.musicAccountId&&status.musicAccountId!==accountId?{connected:false,configured:false,error:rwText("This connection belongs to another library.")}:{...status,...(ai&&accountId?{curationState:ai.status(accountId)}:{})});return;}
       if(p==='/v1/chatgpt/login'&&req.method==='POST'&&chatgpt){const login=await chatgpt.beginLogin('http://127.0.0.1:'+connection.port+'/auth/chatgpt/callback',body.accountId);if(openLogin)await openLogin(login.url);send(200,{pending:true,expiresAt:login.expires_at});return;}
-      if(p==='/v1/chatgpt/models'&&req.method==='GET'&&chatgpt){if(chatgpt.status().musicAccountId!==accountId)throw Error('Conecte o ChatGPT para esta biblioteca.');send(200,{models:await chatgpt.models()});return;}
+      if(p==='/v1/chatgpt/models'&&req.method==='GET'&&chatgpt){if(chatgpt.status().musicAccountId!==accountId)throw Error(rwText("Connect ChatGPT for this library."));send(200,{models:await chatgpt.models()});return;}
       if(p==='/v1/chatgpt/configure'&&req.method==='POST'&&chatgpt){send(200,await chatgpt.configure(body.accountId,body));ai?.schedule();return;}
       if(p==='/v1/ai/curate'&&req.method==='POST'&&ai){send(202,ai.enqueue(body.accountId,true));return;}
       if(p==='/v1/ai/notes'&&req.method==='GET'&&ai){const c=require('./ai-curation.cjs').latest(db,accountId),id=url.searchParams.get('id'),artist=db.get('SELECT id FROM artists WHERE id=? OR spotify_id=? LIMIT 1',id,id),albums=new Set(db.all('SELECT id FROM albums WHERE id=? OR spotify_id=?',id,id).map(a=>a.id));send(200,{notes:c?.albumNotes?.filter(n=>albums.has(n.id))||[],picks:c?.picks?.filter(n=>n.id===artist?.id)||[]});return;}
@@ -113,7 +115,7 @@ function createServer({db,connection,settings=config.settings,saveSettings=confi
           if(!raw||raw.expires_at<Date.now()){require('./exploration.cjs').spotifyLinks(db,{focus,artists});updated=true;}
         });
         send(202,{ok:true,queued:true,updated});
-        setImmediate(()=>{try{db.transaction(()=>{const a=db.get('SELECT * FROM artists WHERE id=? OR spotify_id=? LIMIT 1',focus,focus);if(!a)return;providers?.queueArtist(a,1);for(const r of db.all('SELECT DISTINCT target_id FROM similarities WHERE artist_id=? LIMIT 40',a.id)){const t=db.get('SELECT * FROM artists WHERE id=?',r.target_id);if(t)providers?.queueArtist(t,2);}});worker?.tick();}catch{console.warn('Enriquecimento do mapa será retomado na próxima consulta.');}});return;
+        setImmediate(()=>{try{db.transaction(()=>{const a=db.get('SELECT * FROM artists WHERE id=? OR spotify_id=? LIMIT 1',focus,focus);if(!a)return;providers?.queueArtist(a,1);for(const r of db.all('SELECT DISTINCT target_id FROM similarities WHERE artist_id=? LIMIT 40',a.id)){const t=db.get('SELECT * FROM artists WHERE id=?',r.target_id);if(t)providers?.queueArtist(t,2);}});worker?.tick();}catch{console.warn(rwText("Map updates will resume on the next request."));}});return;
       }
       if(p==='/v1/preferences'&&req.method==='GET'){send(200,library.preferences(db,accountId));return;}
       if(p==='/v1/preferences'&&req.method==='POST'){send(200,library.preferences(db,body.accountId,body.preferences));return;}
@@ -153,13 +155,13 @@ function createServer({db,connection,settings=config.settings,saveSettings=confi
       if(p==='/v1/listening/library'&&req.method==='GET'){send(200,require('./listening-library.cjs').library(db,accountId));return;}
       if(p==='/v1/listening/position'&&req.method==='POST'){send(200,require('./listening-library.cjs').savePosition(db,body));return;}
       if(p==='/v1/listening/item'&&req.method==='POST'){
-        if(!body.itemId&&(body.list==='albums'||body.entity?.type==='album')&&!library.preferences(db,body.accountId).showLiveAlbums&&require('../lib/listening-plan.cjs').isLive(body.entity))throw Error('Ative “Ver álbuns ao vivo” na ficha do artista para incluir este disco.');
+        if(!body.itemId&&(body.list==='albums'||body.entity?.type==='album')&&!library.preferences(db,body.accountId).showLiveAlbums&&require('../lib/listening-plan.cjs').isLive(body.entity))throw Error(rwText("Enable “Show live albums” on the artist page to include this record."));
         send(200,experience.saveItem(db,body));return;}
       if(p==='/v1/listening/goal'&&req.method==='POST'){send(200,experience.saveGoal(db,body));return;}
       if(p==='/v1/listening/catalog'&&req.method==='POST'){send(200,experience.catalog(db,body));return;}
       if(p==='/v1/graph/neighbors'&&req.method==='GET'){const options={focus:url.searchParams.get('focus'),limit:url.searchParams.get('limit'),genre:url.searchParams.get('genre'),country:url.searchParams.get('country'),unheard:url.searchParams.get('unheard')==='1'};send(200,graphs?graphs.request(accountId,options,url.searchParams.get('refresh')==='1'):require('./exploration.cjs').graph(db,accountId,options));return;}
       if(p==='/v1/graph'&&req.method==='GET'){send(200,experience.graph(db,accountId,url.searchParams.get('type')));return;}
-      if(p==='/v1/genre/artists'&&req.method==='GET'){const name=url.searchParams.get('name')||'';if(!name||name.length>90)throw Error('Gênero inválido.');const old=db.latestRaw('musicbrainz','genre:'+require('./database.cjs').norm(name),'genre');if(providers&&!settings().activityPaused&&(!old||old.expires_at<Date.now()))db.enqueue('musicbrainz','genre',name,{},1,7*86400000);const result=experience.genreArtists(db,accountId,name);if(providers&&!settings().activityPaused&&result.newcomers.length<3){db.enqueue('musicbrainz','debutCandidates',name,{},1,7*86400000);const raw=db.latestRaw('musicbrainz','genre:'+require('./database.cjs').norm(name),'debutCandidates');const candidates=(require('./database.cjs').parse(raw?.payload)?.['release-groups']||[]).flatMap(r=>(r['artist-credit']||[]).map(c=>c.artist).filter(Boolean)).slice(0,12);for(const candidate of candidates){const a=db.ensureArtist({name:candidate.name,mbid:candidate.id},'musicbrainz');providers.queueArtist(a,1);}}for(const kind of ['followed','discover','newcomers']){result[kind]=result[kind].map(a=>({...a,genres:db.genres(a.id,accountId).map(g=>g.name)}));curation.remember(db,accountId,'genre:'+name+':'+Math.floor(Date.now()/86400000),'genre:'+name,result[kind],'artist');}send(200,result);return;}
+      if(p==='/v1/genre/artists'&&req.method==='GET'){const name=url.searchParams.get('name')||'';if(!name||name.length>90)throw Error(rwText("Invalid genre."));const old=db.latestRaw('musicbrainz','genre:'+require('./database.cjs').norm(name),'genre');if(providers&&!settings().activityPaused&&(!old||old.expires_at<Date.now()))db.enqueue('musicbrainz','genre',name,{},1,7*86400000);const result=experience.genreArtists(db,accountId,name);if(providers&&!settings().activityPaused&&result.newcomers.length<3){db.enqueue('musicbrainz','debutCandidates',name,{},1,7*86400000);const raw=db.latestRaw('musicbrainz','genre:'+require('./database.cjs').norm(name),'debutCandidates');const candidates=(require('./database.cjs').parse(raw?.payload)?.['release-groups']||[]).flatMap(r=>(r['artist-credit']||[]).map(c=>c.artist).filter(Boolean)).slice(0,12);for(const candidate of candidates){const a=db.ensureArtist({name:candidate.name,mbid:candidate.id},'musicbrainz');providers.queueArtist(a,1);}}for(const kind of ['followed','discover','newcomers']){result[kind]=result[kind].map(a=>({...a,genres:db.genres(a.id,accountId).map(g=>g.name)}));curation.remember(db,accountId,'genre:'+name+':'+Math.floor(Date.now()/86400000),'genre:'+name,result[kind],'artist');}send(200,result);return;}
       if(p==='/v1/surprise'&&req.method==='POST'){for(const artist of body.seed?.artists||[])if(artist.id&&artist.name){const a=db.ensureArtist(artist);providers?.queueArtist(a,1);}const result=curation.surprise(db,body.accountId,body.seed);if(providers){for(const a of result.artists.slice(0,8))providers.queueArtist(a,1);if(result.warming)for(const g of generate(db,body.accountId).genres.slice(0,3))db.enqueue('musicbrainz','genre',g.name,{},1,7*86400000);}send(200,result);return;}
       if(p==='/v1/recommendations/history'&&req.method==='GET'){require('./history-complete.cjs').backfill(db,accountId);send(200,curation.history(db,accountId,{offset:Number(url.searchParams.get('offset'))||0,through:Number(url.searchParams.get('through'))||0}));return;}
       if(p==='/v1/recommendations/seen'&&req.method==='POST'){const result=curation.seen(db,body.accountId,body);for(const r of body.resolutions||[])if(r.status==='resolved'){const a=db.get('SELECT * FROM artists WHERE id=?',r.artistId);if(a)providers?.queueArtist(a,1);}send(200,result);return;}
@@ -172,7 +174,7 @@ function createServer({db,connection,settings=config.settings,saveSettings=confi
       if(p==='/v1/discover/refresh'&&req.method==='POST'){send(200,await discover(body.accountId,true));return;}
       if(p==='/v1/playlist/recommendations'&&req.method==='GET'){
         const R=require('./curator-refinements.cjs'),playlist=R.owned(db,accountId,url.searchParams.get('id'));
-        if(!playlist)throw Error('Escolha uma playlist criada por você.');
+        if(!playlist)throw Error(rwText("Choose a playlist you created."));
         const id=playlist.spotify_id||playlist.id,enabled=!!ai?.enabled(accountId);
         const select=groups=>R.playlistGroups(db,accountId,groups,id,{allowDescribed:!enabled})[0];
         let group=select([]);
@@ -187,7 +189,7 @@ function createServer({db,connection,settings=config.settings,saveSettings=confi
         const result=group||{playlist:{id,name:playlist.name},tracks:[],pending:enabled&&R.playlistPending(db,accountId,id)};
         send(200,curation.rememberPlaylist(db,accountId,result));return;
       }
-      send(404,{error:'Recurso não encontrado.'});
+      send(404,{error:rwText("Resource not found.")});
     }catch(e){send(400,{error:e.message.slice(0,300)});}
   });
 }
@@ -197,15 +199,15 @@ if(require.main===module){
   const {GraphService}=require('./graph-service.cjs'),{ChatGPTAccount}=require('./chatgpt-account.cjs'),{Curator}=require('./curator-v11.cjs');
   const graphs=new GraphService(db,{file:path.join(config.dataDir,'realwave.sqlite')}),chatgpt=new ChatGPTAccount(db.db,path.join(config.dataDir,'private-chatgpt'));
   const ai=new Curator(db,chatgpt,{settings:config.settings,providers,prepareRun:(account,options)=>graphs.thread(account,options,'recommendations'),contextBuilder:(_db,account,options)=>graphs.thread(account,options,'curator-context')});graphs.curator=ai;
-  const openLogin=url=>new Promise((resolve,reject)=>{if(new URL(url).origin!=='https://auth.openai.com')return reject(Error('Endereço de login inválido.'));
+  const openLogin=url=>new Promise((resolve,reject)=>{if(new URL(url).origin!=='https://auth.openai.com')return reject(Error(rwText("Invalid sign-in address.")));
     const win=process.platform==='win32';
     const opener=win?path.join(process.env.SystemRoot,'System32','rundll32.exe'):'/usr/bin/open';
     require('node:child_process').execFile(opener,win?['url.dll,FileProtocolHandler',url]:[url],
-      e=>e?reject(Error('Não foi possível abrir o navegador padrão.')):resolve());});
+      e=>e?reject(Error(rwText("Unable to open your default browser."))):resolve());});
   const server=createServer({db,connection,worker,providers,graphs,chatgpt,ai,openLogin});
   const aiTimer=setInterval(()=>ai.schedule(),60000);aiTimer.unref();
-  server.listen(connection.port,'127.0.0.1',()=>{console.log('RealWave Data disponível em loopback, porta '+connection.port+'.');worker.start();worker.weekly();ai.schedule();});
-  const timer=setInterval(()=>{if(config.settings().activityPaused)return;worker.weekly();for(const a of db.all('SELECT id FROM accounts'))if(!ai.enabled(a.id))ai.prepare(a.id).catch(()=>console.warn('Renovação local pendente.'));},15*60000);timer.unref();
+  server.listen(connection.port,'127.0.0.1',()=>{console.log((''+rwText("RealWave Data available on loopback port")+' ')+connection.port+'.');worker.start();worker.weekly();ai.schedule();});
+  const timer=setInterval(()=>{if(config.settings().activityPaused)return;worker.weekly();for(const a of db.all('SELECT id FROM accounts'))if(!ai.enabled(a.id))ai.prepare(a.id).catch(()=>console.warn(rwText("Local refresh pending.")));},15*60000);timer.unref();
   const shutdown=()=>{worker.stop();ai.stop();clearInterval(timer);clearInterval(aiTimer);server.close(()=>{db.close();process.exit(0);});};process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);
 }
 module.exports={createServer};

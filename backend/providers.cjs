@@ -1,4 +1,6 @@
 'use strict';
+const rwText=require('../lib/language.cjs');
+
 const {norm,parse,json}=require('./database.cjs');
 const DAY=86400000;
 const root={musicbrainz:'https://musicbrainz.org/ws/2/',listenbrainz:'https://api.listenbrainz.org/1/',labs:'https://labs.api.listenbrainz.org/',audiodb:'https://www.theaudiodb.com/api/v1/json/123/'};
@@ -13,9 +15,9 @@ class Providers {
     const previous=this.chains.get(source)||Promise.resolve();
     const promise=previous.catch(()=>{}).then(async()=>{
       const state=this.db.get('SELECT * FROM provider_state WHERE source=?',source),now=this.now();
-      if(state?.pause_until>now)throw Object.assign(Error('Fonte em pausa.'),{retryAt:state.pause_until,status:429});
+      if(state?.pause_until>now)throw Object.assign(Error(rwText("Source paused.")),{retryAt:state.pause_until,status:429});
       const delay=(state?.last_started||0)+waits[source]-now;if(delay>0)await sleep(delay);
-      if(this.settings().activityPaused)throw Object.assign(Error('Atividade do RealWave pausada.'),{retryAt:this.now()+60000});
+      if(this.settings().activityPaused)throw Object.assign(Error(rwText("RealWave activity paused.")),{retryAt:this.now()+60000});
       const url=new URL(path,root[source]);
       url.search=new URLSearchParams({...params,...(source==='musicbrainz'?{fmt:'json'}:{})});
       this.db.run('INSERT INTO provider_state(source,last_started) VALUES(?,?) ON CONFLICT(source) DO UPDATE SET last_started=excluded.last_started',source,this.now());
@@ -25,17 +27,17 @@ class Providers {
           const strikes=Math.min(7,(this.throttles.get(source)||0)+1);
           this.throttles.set(source,strikes);
           const at=this.now()+Math.max(retryAfter(response.headers.get('retry-after')),2000*2**(strikes-1));
-          const message='Fonte pediu uma pausa (HTTP '+response.status+').';
+          const message=(''+rwText("Source requested a pause (HTTP")+' ')+response.status+').';
           this.pause(source,at,message);
           // Respect the global pause, then give another entity a turn.
           throw Object.assign(Error(message),{status:response.status,retryAt:at+120000});
         }
         this.throttles.delete(source);
         if([401,403].includes(response.status)){
-          const retryAt=this.now()+DAY,message='Acesso público indisponível nesta fonte (HTTP '+response.status+').';
+          const retryAt=this.now()+DAY,message=(''+rwText("Public access unavailable (HTTP")+' ')+response.status+').';
           this.pause(source,retryAt,message);throw Object.assign(Error(message),{retryAt,status:response.status});
         }
-        if(!response.ok)throw Object.assign(Error('A fonte retornou HTTP '+response.status),{status:response.status});
+        if(!response.ok)throw Object.assign(Error((''+rwText("Source returned HTTP")+' ')+response.status),{status:response.status});
         const body=await response.json();
         this.db.run("UPDATE provider_state SET last_success=?,last_error=NULL,state='ready' WHERE source=?",this.now(),source);return body;
       }catch(e){if(!e.retryAt)this.db.run('UPDATE provider_state SET last_error=?,state=? WHERE source=?',e.message.slice(0,250),'error',source);throw e;}
@@ -88,7 +90,7 @@ class Providers {
       return;
     }
     if(job.kind==='genre')return this.genre(job.entity_id);
-    if(!a)throw Error('Artista não encontrado no banco.');
+    if(!a)throw Error(rwText("Artist missing from database."));
     if(job.source==='musicbrainz'&&job.kind==='artist')return this.musicbrainz(a);
     if(job.source==='musicbrainz'&&job.kind==='releases')return this.releases(a,payload.offset||0);
     if(job.source==='audiodb')return this.audiodb(a);
@@ -104,13 +106,13 @@ class Providers {
     if(!id){
       search=await this.request('musicbrainz','artist',{query:'artist:"'+a.name.replace(/["\\]/g,' ')+'"',limit:5});
       const candidates=search.artists||[],candidate=exactArtist(candidates,a.name);
-      if(!candidate){this.db.identityIssue(a.id,'musicbrainz',candidates.map(c=>({mbid:c.id,name:c.name,disambiguation:c.disambiguation,score:c.score})),candidates.length?'Nome ambíguo; sem correspondência automática.':'Artista não encontrado.');this.db.raw('musicbrainz',a.id,'artist','https://musicbrainz.org/search?type=artist&query='+encodeURIComponent(a.name),{unresolved:true,candidates:search.artists||[]},7*DAY,0);return;}
+      if(!candidate){this.db.identityIssue(a.id,'musicbrainz',candidates.map(c=>({mbid:c.id,name:c.name,disambiguation:c.disambiguation,score:c.score})),candidates.length?rwText("Ambiguous name. No automatic match."):rwText("Artist not found."));this.db.raw('musicbrainz',a.id,'artist','https://musicbrainz.org/search?type=artist&query='+encodeURIComponent(a.name),{unresolved:true,candidates:search.artists||[]},7*DAY,0);return;}
       id=candidate.id;confidence=.85;
     }
     const artist=await this.request('musicbrainz','artist/'+id,{inc:'aliases+genres+tags+url-rels+artist-rels'});
     const spotifyUrls=(artist.relations||[]).map(r=>r.url?.resource).filter(u=>u?.includes('open.spotify.com/artist/'));
     if(a.spotify_id&&spotifyUrls.length&&!spotifyMatch(artist,a.spotify_id)){
-      this.db.identityIssue(a.id,'musicbrainz',[{mbid:id,name:artist.name,spotifyUrls}],'O ID Spotify da fonte é diferente.');return;
+      this.db.identityIssue(a.id,'musicbrainz',[{mbid:id,name:artist.name,spotifyUrls}],rwText("Source Spotify ID mismatch."));return;
     }
     if(a.spotify_id&&spotifyMatch(artist,a.spotify_id))confidence=1;
     if(!this.db.identifier(a.id,'musicbrainz',id,confidence))return;
@@ -158,7 +160,7 @@ class Providers {
   queueAudience(a,priority=20){
     if(!a.mbid)return;
     this.db.enqueue('listenbrainz','artist',a.id,{},priority,7*DAY);
-    if(priority<=20&&this.db.get("SELECT 1 n FROM memberships WHERE artist_id=? AND relation IN ('followed','liked') LIMIT 1",a.id))
+    if(priority<=20&&this.db.get("SELECT 1 n FROM memberships WHERE artist_id=? AND relation IN ('followed','liked','album','playlist') LIMIT 1",a.id))
       this.db.enqueue('labs','similar',a.id,{},priority,14*DAY);
   }
   async audience(a){return this.audienceBatch([a]);}
@@ -166,7 +168,7 @@ class Providers {
     const ids=new Map(artists.filter(a=>a.mbid).map(a=>[a.mbid,a.id]));
     if(!ids.size)return;
     const rows=await this.request('listenbrainz','popularity/artist',{},{artist_mbids:[...ids.keys()]});
-    if(!Array.isArray(rows))throw Error('Resposta de audiência inválida.');
+    if(!Array.isArray(rows))throw Error(rwText("Invalid audience response."));
     this.db.transaction(()=>{
       for(const data of rows){
         const id=ids.get(data.artist_mbid);if(!id)continue;
@@ -195,7 +197,7 @@ class Providers {
     const query='tag:"'+name.replace(/["\\]/g,' ')+'"',result=await this.request('musicbrainz','artist',{query,limit:40});
     const raw=this.db.raw('musicbrainz','genre:'+norm(name),'genre','https://musicbrainz.org/search?type=artist&query='+encodeURIComponent(query),result,7*DAY,.8);
     for(const c of result.artists||[]){
-      const tag=c.tags?.find(t=>norm(t.name)===norm(name));
+      const tag=c.tags?.find(t=>require('./taste.cjs').canonical(t.name)===require('./taste.cjs').canonical(name));
       if(!tag||!c.name||!c.id)continue;
       const a=this.db.artistByIdentifier('musicbrainz',c.id)||this.db.ensureArtist({name:c.name,mbid:c.id},'musicbrainz');
       this.db.addGenres(a.id,[tag],'musicbrainz',raw,.75);

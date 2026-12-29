@@ -1,7 +1,9 @@
 'use strict';
+const rwText=require('../lib/language.cjs');
+
 const {randomUUID,createHash}=require('node:crypto'),{parse,norm,json}=require('./database.cjs'),editorial=require('./editorial-sources.cjs');
 const DAY=86400000,VERSION='curator-v11',clean=(v,n=600)=>typeof v==='string'?v.trim().slice(0,n):'',hash=v=>createHash('sha256').update(json(v)).digest('hex');
-const labels={weeklyPlan:"Escutas da semana",dailyResearch:'Pesquisa dos aniversários de lançamento',graph:'Conexões do mapa musical',profile:'Seu perfil musical',weeklyMix:'Caminhos de descoberta',rediscover:'Voltar a ouvir',newArtists:'Novos artistas',outsideMainstream:'Fora do mainstream',newReleases:'Novos lançamentos',worthy:'Para ouvir pelo menos uma vez na vida',highlights:'Destaques',additions:'Novas adições',surprise:'Me surpreenda',daily:'Sugestões do dia',radar:'Radar global',essentials:'Pesquisa de obras essenciais',artist:'Estudo de artista'};
+const labels={weeklyPlan:rwText("Weekly listening"),dailyResearch:rwText("Release anniversary research"),graph:rwText("Music map connections"),profile:rwText("Your music profile"),weeklyMix:rwText("Discovery paths"),rediscover:rwText("Listen again"),newArtists:rwText("New artists"),outsideMainstream:rwText("Beyond the mainstream|1248"),newReleases:rwText("New releases"),worthy:rwText("Albums to hear at least once"),highlights:rwText("Highlights"),additions:rwText("New additions"),surprise:rwText("Surprise me"),daily:rwText("Daily picks"),radar:rwText("Global Radar"),essentials:rwText("Essential album research"),artist:rwText("Artist study")};
 function migrate(db){db.db.exec(`
  CREATE TABLE IF NOT EXISTS curator_cycles(id TEXT PRIMARY KEY,account_id TEXT NOT NULL,base_run_id TEXT NOT NULL,created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,payload TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS curator_cycle_account ON curator_cycles(account_id,created_at DESC);
@@ -52,7 +54,7 @@ function dailyPool(db,account,m,day){const albums=db.all("SELECT * FROM albums W
 function context(db,account,{kind='profile',entity='',cycleId='',now=Date.now()}={}){
  if(kind==='radar'&&require('./radar-carousel.cjs').batch(entity))return require('./radar-carousel.cjs').context(db,account,cycleId,entity,now);
  if(kind==='artist'){
-  const a=db.get('SELECT * FROM artists WHERE id=?',entity);if(!a)throw Error('Artista não encontrado.');
+  const a=db.get('SELECT * FROM artists WHERE id=?',entity);if(!a)throw Error(rwText("Artist not found."));
   const manual=parse(db.get('SELECT genres FROM artist_overrides WHERE account_id=? AND artist_id=? ORDER BY rowid DESC LIMIT 1',account,a.id)?.genres),genres=manual||db.all("SELECT name FROM artist_genres WHERE artist_id=? AND kind='genre' GROUP BY name ORDER BY MAX(weight*confidence) DESC LIMIT 12",a.id).map(g=>g.name);
   const albums=db.all('SELECT id,name,release_date,primary_type,label FROM albums WHERE artist_id=? ORDER BY release_date DESC LIMIT 35',a.id),ids=db.all('SELECT source,value FROM identifiers WHERE artist_id=?',a.id);
   return {kind,artist:{id:a.id,name:a.name,spotify_id:a.spotify_id,mbid:a.mbid,country:a.country,genres,biography:a.description,identifiers:ids},albums,previous:artistStudy(db,account,entity),catalogDate:albums.find(a=>a.release_date&&a.release_date<=new Date(now).toISOString().slice(0,10))?.release_date||'',sources:editorial.sources};
@@ -63,12 +65,12 @@ function context(db,account,{kind='profile',entity='',cycleId='',now=Date.now()}
    input.referenceArtists=cycle.referenceArtists||[];
  }
  const exposures=db.all('SELECT section,entity_key,payload,at FROM recommendation_exposures WHERE account_id=? AND at>=? ORDER BY at DESC LIMIT 160',account,now-60*DAY);input.exposureHistory=exposures.map(e=>({section:e.section,id:e.entity_key,name:parse(e.payload)?.name,artist:parse(e.payload)?.artist?.name||parse(e.payload)?.artist_name,at:e.at}));
- if(kind==='weeklyPlan'){const w=require('./weekly-listening.cjs').saved(db,account,Number(entity));if(!w)throw Error('Sugestões da semana ainda não preparadas.');return {...input,section:labels.weeklyPlan,candidates:[...w.discographies,...w.albums,...w.genres].map(a=>({id:a.key,name:a.name,kind:a.kind,artist:a.artist_name,genres:a.genres,reason:a.reason,artists:a.artists?.map(a=>a.name)}))};}
+ if(kind==='weeklyPlan'){const w=require('./weekly-listening.cjs').saved(db,account,Number(entity));if(!w)throw Error(rwText("Weekly suggestions are not ready yet."));return {...input,section:labels.weeklyPlan,candidates:[...w.discographies,...w.albums,...w.genres].map(a=>({id:a.key,name:a.name,kind:a.kind,artist:a.artist_name,genres:a.genres,reason:a.reason,artists:a.artists?.map(a=>a.name)}))};}
  if(kind==='dailyResearch')return require('./daily-research.cjs').researchContext(db,account,input,m);
  if(kind==='profile'){input.playlists=db.all('SELECT name,description,spotify_id FROM playlists WHERE account_id=? AND owner_id=? ORDER BY updated_at DESC',account,account).slice(0,60).map(p=>({name:p.name,description:p.description,previousIntent:result(db,account,'playlist',p.spotify_id)?.intent}));return input;}
- if(['radar','essentials'].includes(kind)){if(kind==='radar'&&['awards','award-records'].includes(entity)){const year=Number(input.today.slice(0,4));input.exposureHistory=[];input.awardSources=[`https://www.grammy.com/news/${year}-grammys-nominations-full-winners-nominees-list/`,...['best-jazz-vocal-album','best-global-music-album','best-alternative-music-album','best-rock-album','album-of-the-year'].map(category=>`https://www.grammy.com/awards/categories/${category}/${year}/`),'https://www.latingrammy.com/pt/awards/'];input.researchInstruction='Pesquise vencedores recentes de categorias de ÁLBUM do GRAMMY e Latin GRAMMY nos sites oficiais. Confirme a vitória (não indicação), título, artista, categoria e data da premiação. Escolha até três álbuns de tradições/cenas diferentes; não precisam combinar com o gosto habitual. Cada evidência precisa da URL oficial consultada, verdict winner e a categoria de álbum. Não use prêmios de canção, artista ou carreira.';return input;}if(kind==='radar'){const previous=db.get("SELECT a.payload FROM curator_attempts a JOIN curator_tasks t ON t.id=a.task_id WHERE t.account_id=? AND t.kind='radar' AND t.cycle_id=? ORDER BY a.seq DESC LIMIT 1",account,cycleId);if(previous){try{const raw=parse(previous.payload),out=parseOutput(raw.text),refs=editorial.citations(raw.citations);input.researchLeads=(out.albums||[]).filter(a=>editorial.evidence(a.evidence,refs,{album:a.title,artist:a.artist,now,global:true}).length).slice(0,9);input.researchInstruction='Estes discos já têm uma referência. Busque uma SEGUNDA crítica positiva independente para cada um, ou confirme uma vitória de prêmio de álbum oficial. Reabra e cite a primeira fonte também. Se não encontrar confirmação, descarte. Não devolva a mesma evidência única.';}catch{}}}return input;}
+ if(['radar','essentials'].includes(kind)){if(kind==='radar'&&['awards','award-records'].includes(entity)){const year=Number(input.today.slice(0,4));input.exposureHistory=[];input.awardSources=[`https://www.grammy.com/news/${year}-grammys-nominations-full-winners-nominees-list/`,...['best-jazz-vocal-album','best-global-music-album','best-alternative-music-album','best-rock-album','album-of-the-year'].map(category=>`https://www.grammy.com/awards/categories/${category}/${year}/`),'https://www.latingrammy.com/pt/awards/'];input.researchInstruction='Use official Grammy and Latin Grammy pages to verify up to three recent winners in album categories across different scenes. Check title, artist, category, award date and explicit winner status. Cite the official page. Exclude nominations and song, artist or career awards.';return input;}if(kind==='radar'){const previous=db.get("SELECT a.payload FROM curator_attempts a JOIN curator_tasks t ON t.id=a.task_id WHERE t.account_id=? AND t.kind='radar' AND t.cycle_id=? ORDER BY a.seq DESC LIMIT 1",account,cycleId);if(previous){try{const raw=parse(previous.payload),out=parseOutput(raw.text),refs=editorial.citations(raw.citations);input.researchLeads=(out.albums||[]).filter(a=>editorial.evidence(a.evidence,refs,{album:a.title,artist:a.artist,now,global:true}).length).slice(0,9);input.researchInstruction="Each album has one source. Find a second independent positive review or verify an official album award win. Reopen and cite the original source too. Discard unconfirmed leads.";}catch{}}}return input;}
  let candidates=[];
- if(kind==='playlist'){const p=playlistContext(db,account,entity,m);if(!p)throw Error('A playlist não pertence ao usuário.');input.playlist=p;input.playlistReviewVersion=require('./curator-refinements.cjs').VERSION;input.publicationCycle=require('./curator-refinements.cjs').root(db,account)?.cycle_id||null;input.exposureHistory=[];candidates=require('./recommend.cjs').playlistRecommendations(db,account,entity,m,80)?.tracks||[];}
+ if(kind==='playlist'){const p=playlistContext(db,account,entity,m);if(!p)throw Error(rwText("Playlist belongs to another user.|1242"));input.playlist=p;input.playlistReviewVersion=require('./curator-refinements.cjs').VERSION;input.publicationCycle=require('./curator-refinements.cjs').root(db,account)?.cycle_id||null;input.exposureHistory=[];candidates=require('./recommend.cjs').playlistRecommendations(db,account,entity,m,80)?.tracks||[];}
  else if(kind==='graph'){const graph=parse(db.get("SELECT payload FROM graph_snapshots WHERE account_id=? AND json_extract(payload,'$.focus.id')=? ORDER BY id DESC LIMIT 1",account,entity)?.payload);input.focus=graph?.focus;candidates=(graph?.nodes||[]).filter(a=>a.id!==graph?.focus?.id);}
  else if(kind==='daily')candidates=dailyPool(db,account,m,entity);
  else if(kind==='additions')candidates=require('./insights.cjs').additions(db,account,now).artists;
@@ -80,16 +82,16 @@ function context(db,account,{kind='profile',entity='',cycleId='',now=Date.now()}
 }
 function parseOutput(text){const s=String(text).trim().replace(/^```(?:json)?\s*/,'');if(s[0]!=='{')throw Error('Expected JSON object');let depth=0,quoted=false,escape=false;for(let i=0;i<s.length;i++){const c=s[i];if(quoted){if(escape)escape=false;else if(c==='\\')escape=true;else if(c==='"')quoted=false;continue;}if(c==='"')quoted=true;else if(c==='{')depth++;else if(c==='}'&&--depth===0)return JSON.parse(s.slice(0,i+1));}throw Error('Incomplete JSON');}
 function validate(kind,output,input,rawCitations=[],now=Date.now()){
- if(!output||typeof output!=='object'||Array.isArray(output))throw Error('Curadoria inválida.');const refs=editorial.citations(rawCitations);
+ if(!output||typeof output!=='object'||Array.isArray(output))throw Error(rwText("Invalid curation."));const refs=editorial.citations(rawCitations);
  if(kind==='dailyResearch')return require('./daily-research.cjs').validate(output,input,rawCitations);
  if(kind==='profile'){
-  const known=new Set([...(input.profile.followed||[]),...(input.profile.listened||[])].map(a=>a.id)),profile=clean(output.profile,1400);if(profile.length<30)throw Error('O perfil musical não foi concluído.');
+  const known=new Set([...(input.profile.followed||[]),...(input.profile.listened||[])].map(a=>a.id)),profile=clean(output.profile,1400);if(profile.length<30)throw Error(rwText("Incomplete music profile."));
   return {profile,currentDirection:clean(output.currentDirection,350),dimensions:(output.dimensions||[]).filter(d=>d&&clean(d.name)&&Array.isArray(d.referenceIds)&&d.referenceIds.some(id=>known.has(id))).slice(0,8).map(d=>({name:clean(d.name,80),description:clean(d.description,250),referenceIds:d.referenceIds.filter(id=>known.has(id)).slice(0,8)})),discoveryDirections:(output.discoveryDirections||[]).filter(d=>typeof d==='string').slice(0,6).map(d=>clean(d,160)),coverage:input.profile.coverage};
  }
  if(kind==='artist'){
-  if(output.identified!==true)return {identified:false,artistId:input.artist.id,reason:'Identidade não confirmada nas fontes.'};
-  if(output.artistId!==input.artist.id||editorial.identity(output.artistName)!==editorial.identity(input.artist.name))throw Error('Identidade do estudo não confirmada.');
-  const sources=(output.sourceUrls||[]).map(u=>refs.get(editorial.canonical(u))).filter(Boolean);if(!sources.length)throw Error('O estudo não trouxe fontes consultadas.');
+  if(output.identified!==true)return {identified:false,artistId:input.artist.id,reason:rwText("Sources could not confirm identity.")};
+  if(output.artistId!==input.artist.id||editorial.identity(output.artistName)!==editorial.identity(input.artist.name))throw Error(rwText("Study identity unconfirmed."));
+  const sources=(output.sourceUrls||[]).map(u=>refs.get(editorial.canonical(u))).filter(Boolean);if(!sources.length)throw Error(rwText("Study lacks consulted sources."));
   const allowed=new Set(input.albums.map(a=>a.id)),albums=(output.albums||[]).filter(a=>allowed.has(a.id)&&(a.sourceUrls||[]).some(u=>refs.has(editorial.canonical(u)))).slice(0,8).map(a=>({id:a.id,description:clean(a.description,700),label:clean(a.label,160)||null,credits:(a.credits||[]).filter(c=>c&&refs.has(editorial.canonical(c.sourceUrl))&&clean(c.name)&&clean(c.role)).slice(0,15).map(c=>({name:clean(c.name,160),role:clean(c.role,100),source:refs.get(editorial.canonical(c.sourceUrl))})),sources:(a.sourceUrls||[]).map(u=>refs.get(editorial.canonical(u))).filter(Boolean).slice(0,5)}));
   return {identified:true,artistId:input.artist.id,biography:clean(output.biography,1600),styleNotes:clean(output.styleNotes,600),genres:(output.genres||[]).filter(g=>typeof g==='string').slice(0,12).map(g=>clean(g,80)),sources:sources.slice(0,8),albums};
  }
@@ -113,7 +115,7 @@ class Curator {
  constructor(db,account,{settings,providers,prepareRun,contextBuilder=context,now=()=>Date.now()}={}){
   this.prepareRun=prepareRun;this.preparing=new Map();
   this.db=db;this.account=account;this.settings=settings;this.providers=providers;this.contextBuilder=contextBuilder;this.now=now;this.busy=false;this.lastScan=0;migrate(db);
-  for(const a of db.all('SELECT id FROM accounts'))for(const t of latestTaskEvents(db,a.id).filter(t=>t.status==='running'))this.event(t.id,'retry',{error:'Estudo interrompido; retomando do ponto salvo.'},this.now()+60000);
+  for(const a of db.all('SELECT id FROM accounts'))for(const t of latestTaskEvents(db,a.id).filter(t=>t.status==='running'))this.event(t.id,'retry',{error:rwText("Research interrupted. Resuming from last checkpoint.")},this.now()+60000);
  }
  event(id,status,payload={},retryAt=0){this.db.run('INSERT INTO curator_events(task_id,status,at,retry_at,payload) VALUES(?,?,?,?,?)',id,status,this.now(),retryAt,json(payload));}
  queue(account,kind,entity='',cycle=null,priority=20,signature=''){
@@ -143,7 +145,7 @@ class Curator {
     if(!force&&published&&published.created_at+cadenceDays*DAY>now)return;
   }else if(!force&&before?.expires_at>now&&before.algorithm_version===rec.VERSION)return;
   const job=this.prepareRun(account,{now,cadenceDays}).then(result=>{
-    if(this.stopped||this.settings?.().activityPaused)throw Error('Atividade do RealWave pausada.');
+    if(this.stopped||this.settings?.().activityPaused)throw Error(rwText("RealWave activity paused."));
     if(latest()?.id!==before?.id)return;
     rec.saveRun(this.db,result);
     return result;
@@ -156,7 +158,7 @@ class Curator {
   if(enabled)this.ensureCycle(account,force,prepared);
   const pending=enabled&&this.activeCycle(account),saved=pending?publication(this.db,account):this.savedFeed(account);
   const current=this.db.get('SELECT created_at FROM recommendation_runs WHERE account_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1',account);
-  if(!force&&!pending&&saved&&saved.nextRefreshAt>now&&(enabled||!current||saved.createdAt>=current.created_at))return saved;
+  if(!force&&!pending&&saved?.version===require('./recommend.cjs').VERSION&&saved.nextRefreshAt>now&&(enabled||!current||saved.createdAt>=current.created_at))return saved;
   const rec=require('./recommend.cjs');
   // Local recommendations remain available while an external review is pending.
   const run=pending?parse(this.db.get('SELECT payload FROM curator_cycles WHERE id=?',pending.id).payload):prepared||rec.generate(this.db,account,{now,cadenceDays,force:force&&!enabled});
@@ -172,7 +174,7 @@ class Curator {
   if(active){
     if(now<active.created_at+cadenceDays*DAY){require('./radar-carousel.cjs').queueCycle(this,account,active.id);return active.id;}
     this.db.transaction(()=>{
-      this.db.run('INSERT INTO curator_cycle_events(cycle_id,at,reason) VALUES(?,?,?)',active.id,now,'A janela da seleção terminou antes da revisão.');
+      this.db.run('INSERT INTO curator_cycle_events(cycle_id,at,reason) VALUES(?,?,?)',active.id,now,rwText("Selection expired before review."));
       for(const t of latestTaskEvents(this.db,account))if(t.cycle_id===active.id&&['queued','retry','running'].includes(t.status))this.event(t.id,'expired');
     });
   }
@@ -188,12 +190,12 @@ class Curator {
   for(const p of this.db.all('SELECT id,spotify_id FROM playlists WHERE account_id=? AND owner_id=? ORDER BY updated_at DESC',account,account))this.queue(account,'playlist',p.spotify_id||p.id,id,30);
   setImmediate(()=>this.tick().catch(()=>{}));return id;
  }
- enqueue(account,manual=false){if(!this.enabled(account))throw Error('Conecte e ative o ChatGPT para esta biblioteca.');return {id:this.ensureCycle(account,manual),pending:true};}
+ enqueue(account,manual=false){if(!this.enabled(account))throw Error(rwText("Connect and enable ChatGPT for this library."));return {id:this.ensureCycle(account,manual),pending:true};}
  profileTask(account,manual=false){
   const current=result(this.db,account,'profile');
   if(!manual&&current?.profile)return null;
   if(!this.enabled(account)||this.settings?.().activityPaused){
-    if(manual)throw Error('Ative o RealWave e conecte o curador para atualizar seu perfil.');
+    if(manual)throw Error(rwText("Resume RealWave and connect ChatGPT to update your profile."));
     return null;
   }
   const pending=latestTaskEvents(this.db,account).find(t=>t.kind==='profile'&&['queued','retry','running'].includes(t.status));
@@ -204,9 +206,9 @@ class Curator {
  }
  status(account){
   const tasks=latestTaskEvents(this.db,account),cycle=this.db.get('SELECT * FROM curator_cycles WHERE account_id=? ORDER BY created_at DESC LIMIT 1',account),current=cycle?tasks.filter(t=>t.cycle_id===cycle.id):[],active=tasks.find(t=>t.status==='running'),profile=result(this.db,account,'profile')||require('./ai-curation.cjs').latest(this.db,account),studies=this.db.get('SELECT COUNT(DISTINCT artist_id) n FROM curator_artist_studies WHERE account_id=?',account).n,followed=this.db.followedArtists(account).length;
-  return {profile,profilePending:tasks.some(t=>t.kind==='profile'&&['queued','retry','running'].includes(t.status)),curation:profile,jobs:tasks.filter(t=>['queued','running','retry','failed'].includes(t.status)).sort((a,b)=>a.priority-b.priority).slice(0,8).map(t=>({id:t.id,status:t.status,kind:t.kind,label:t.kind==='playlist'?'Curadoria de playlist':labels[t.kind]||t.kind,payload:parse(t.payload)})),cycle:cycle?{id:cycle.id,reviewed:current.filter(t=>['complete','failed'].includes(t.status)).length,total:current.length,published:!!this.db.get('SELECT 1 n FROM curator_publications WHERE cycle_id=?',cycle.id),nextRefreshAt:cycle.expires_at}:null,current:active?{kind:active.kind,label:labels[active.kind]||'Sua playlist',artist:active.kind==='artist'?this.db.get('SELECT name FROM artists WHERE id=?',active.entity_id)?.name:null}:null,studies:{done:studies,total:followed},pending:tasks.filter(t=>['queued','retry'].includes(t.status)).length,failed:tasks.filter(t=>t.status==='failed').length,researchEnabled:this.account.status().webSearch===true,sourceCount:editorial.sources.filter(s=>s.kind==='editorial').length};
+  return {profile,profilePending:tasks.some(t=>t.kind==='profile'&&['queued','retry','running'].includes(t.status)),curation:profile,jobs:tasks.filter(t=>['queued','running','retry','failed'].includes(t.status)).sort((a,b)=>a.priority-b.priority).slice(0,8).map(t=>({id:t.id,status:t.status,kind:t.kind,label:t.kind==='playlist'?rwText("Playlist curation"):labels[t.kind]||t.kind,payload:parse(t.payload)})),cycle:cycle?{id:cycle.id,reviewed:current.filter(t=>['complete','failed'].includes(t.status)).length,total:current.length,published:!!this.db.get('SELECT 1 n FROM curator_publications WHERE cycle_id=?',cycle.id),nextRefreshAt:cycle.expires_at}:null,current:active?{kind:active.kind,label:labels[active.kind]||rwText("Your playlist"),artist:active.kind==='artist'?this.db.get('SELECT name FROM artists WHERE id=?',active.entity_id)?.name:null}:null,studies:{done:studies,total:followed},pending:tasks.filter(t=>['queued','retry'].includes(t.status)).length,failed:tasks.filter(t=>t.status==='failed').length,researchEnabled:this.account.status().webSearch===true,sourceCount:editorial.sources.filter(s=>s.kind==='editorial').length};
  }
- invalidate(account,reason='Preferências musicais atualizadas',prepared){
+ invalidate(account,reason=rwText("Music preferences updated"),prepared){
   for(const c of this.db.all('SELECT id FROM curator_cycles WHERE account_id=? AND NOT EXISTS(SELECT 1 FROM curator_cycle_events e WHERE e.cycle_id=curator_cycles.id)',account)){
    this.db.run('INSERT INTO curator_cycle_events(cycle_id,at,reason) VALUES(?,?,?)',c.id,this.now(),reason);
    for(const t of latestTaskEvents(this.db,account).filter(t=>t.cycle_id===c.id&&['queued','retry','running'].includes(t.status)))this.event(t.id,'cancelled',{reason});
@@ -222,7 +224,7 @@ class Curator {
    this.profileTask(account);this.ensureCycle(account,false,prepared);require('./curator-refinements.cjs').ensure(this,account);require('./radar-carousel.cjs').ensure(this,account);require('./daily-research.cjs').queue(this,account);
    if(this.now()-this.lastScan>15*60000){this.lastScan=this.now();this.queueStudies(account);}
    this.publishReady(account);this.tick().catch(()=>{});
-  }catch(error){console.warn('Falha ao agendar a curadoria:',error.name,error.code||'');}
+  }catch(error){console.warn(rwText("Unable to schedule curation"),error.name,error.code||'');}
  }
  queueStudies(account){
   // Persistent queue; completed artists are studied again only for a newer album.
@@ -242,27 +244,27 @@ class Curator {
  retry(account){for(const t of latestTaskEvents(this.db,account).filter(t=>t.kind!=='profile'&&['failed','retry'].includes(t.status)))this.event(t.id,'queued',{manualRetry:true});setImmediate(()=>this.tick().catch(()=>{}));return {ok:true};}
  async tick(){
   if(this.busy||this.stopped||this.settings?.().activityPaused)return;const state=this.account.status();if(!state.configured||!state.musicAccountId)return;
-  const account=state.musicAccountId;if(this.db.get('SELECT until_at FROM curator_pauses WHERE account_id=? ORDER BY seq DESC LIMIT 1',account)?.until_at>this.now())return;for(const old of latestTaskEvents(this.db,account).filter(t=>(t.kind==='dailyResearch'&&t.entity_id!==require('./daily-research.cjs').dayKey(this.now())||t.kind==='playlist'&&!t.cycle_id&&t.created_at<(require('./curator-refinements.cjs').root(this.db,account)?.created_at||0))&&['queued','retry'].includes(t.status)))this.event(old.id,'expired',{reason:'Revisão de um período anterior preservada sem nova pesquisa.'});const task=latestTaskEvents(this.db,account).filter(t=>['queued','retry'].includes(t.status)&&t.retry_at<=this.now()&&(state.webSearch||!['artist','radar','essentials','dailyResearch'].includes(t.kind))).sort((a,b)=>a.priority-b.priority||a.created_at-b.created_at)[0];if(!task){this.publishReady(account);return;}
+  const account=state.musicAccountId;if(this.db.get('SELECT until_at FROM curator_pauses WHERE account_id=? ORDER BY seq DESC LIMIT 1',account)?.until_at>this.now())return;for(const old of latestTaskEvents(this.db,account).filter(t=>(t.kind==='dailyResearch'&&t.entity_id!==require('./daily-research.cjs').dayKey(this.now())||t.kind==='playlist'&&!t.cycle_id&&t.created_at<(require('./curator-refinements.cjs').root(this.db,account)?.created_at||0))&&['queued','retry'].includes(t.status)))this.event(old.id,'expired',{reason:rwText("Previous review kept without new research.")});const task=latestTaskEvents(this.db,account).filter(t=>['queued','retry'].includes(t.status)&&t.retry_at<=this.now()&&(state.webSearch||!['artist','radar','essentials','dailyResearch'].includes(t.kind))).sort((a,b)=>a.priority-b.priority||a.created_at-b.created_at)[0];if(!task){this.publishReady(account);return;}
   if(task.kind==='profile'&&task.cycle_id&&result(this.db,account,'profile')?.profile){this.event(task.id,'cancelled');return;}
   this.busy=true;this.event(task.id,'running');
   try{
    let input=parse(this.db.get('SELECT payload FROM curator_inputs WHERE task_id=?',task.id)?.payload);if(!input){input=await this.contextBuilder(this.db,account,{kind:task.kind,entity:task.entity_id,cycleId:task.cycle_id,now:this.now()});this.db.run('INSERT INTO curator_inputs VALUES(?,?) ON CONFLICT DO NOTHING',task.id,json(input));}
    const retryFeedback=require('./curator-retry.cjs').feedback(this.db,task);if(retryFeedback)input={...input,retryFeedback};
    let value;
-   if(task.kind!=='playlist'&&Array.isArray(input.candidates)&&!input.candidates.length)value={summary:'Ainda não há candidatos confirmados para esta seleção.',picks:[],intent:task.kind==='playlist'?'':null};
+   if(task.kind!=='playlist'&&Array.isArray(input.candidates)&&!input.candidates.length)value={summary:rwText("No confirmed candidates for this selection yet."),picks:[],intent:task.kind==='playlist'?'':null};
    else{
     const family=task.kind==='radar'&&require('./radar-carousel.cjs').batch(task.entity_id)?'radarEditorial':task.kind==='radar'&&(['awards','award-records'].includes(task.entity_id)||require('./radar-carousel.cjs').batch(task.entity_id)?.awards)?'radarAwards':task.kind==='playlist'?'playlist':task.kind==='dailyResearch'?'dailyResearch':task.kind==='weeklyPlan'?'weeklyPlan':task.kind==='profile'?'profile':task.kind==='artist'?'artist':['radar','essentials'].includes(task.kind)?'research':'review',search=state.webSearch&&['radar','essentials','artist','worthy','highlights','dailyResearch'].includes(task.kind)||state.webSearch&&task.kind==='playlist'&&!!(input.playlist?.curatorDescription||input.playlist?.description),domains=editorial.sources.filter(s=>family==='radarEditorial'?['editorial','aggregator'].includes(s.kind):family==='radarAwards'?s.kind==='award':['artist','dailyResearch'].includes(family)||s.kind!=='metadata').map(s=>s.domain);
-    const response=await this.account.generate(require('./curator-prompts.cjs').instructions(family),input,{webSearch:search,domains:task.kind==='playlist'?[]:domains});this.db.run('INSERT INTO curator_attempts(task_id,at,payload) VALUES(?,?,?)',task.id,this.now(),json({text:response.text,citations:response.citations,usage:response.usage}));let output;try{output=parseOutput(response.text);}catch{throw Error('O curador não concluiu uma resposta válida.');}
+    const response=await this.account.generate(require('./curator-prompts.cjs').instructions(family),input,{webSearch:search,domains:task.kind==='playlist'?[]:domains});this.db.run('INSERT INTO curator_attempts(task_id,at,payload) VALUES(?,?,?)',task.id,this.now(),json({text:response.text,citations:response.citations,usage:response.usage}));let output;try{output=parseOutput(response.text);}catch{throw Error(rwText("Curator response invalid."));}
     value=validate(task.kind,output,input,response.citations,this.now());
     if(task.kind==='playlist'&&(input.playlist?.curatorDescription||input.playlist?.description)&&value.picks.length){
-     const proposed=value.picks.map(p=>p.id),verificationInput={playlist:input.playlist,candidates:input.candidates.filter(a=>proposed.includes(a.id)),retryFeedback,task:'Avaliação independente: julgue estas faixas diretamente pela descrição e pelo repertório, sem presumir que estão aprovadas.'};
+     const proposed=value.picks.map(p=>p.id),verificationInput={playlist:input.playlist,candidates:input.candidates.filter(a=>proposed.includes(a.id)),retryFeedback,task:"Assess tracks independently against the description and repertoire without assuming approval."};
      const verification=await this.account.generate(require('./curator-prompts.cjs').instructions('playlistVerify'),verificationInput,{webSearch:state.webSearch,domains:[]});
      this.db.run('INSERT INTO curator_attempts(task_id,at,payload) VALUES(?,?,?)',task.id,this.now(),json({stage:'playlist-verification',text:verification.text,citations:verification.citations,usage:verification.usage}));
      value=require('./playlist-intent.cjs').verify(input,value,parseOutput(verification.text),verification.citations);value.evidenceVersion='playlist-sources-1';value.rejectedIds=proposed.filter(id=>!value.picks.some(p=>p.id===id));
     }
    }
    if(task.cycle_id&&this.db.get('SELECT 1 n FROM curator_cycle_events WHERE cycle_id=?',task.cycle_id))return;
-   const after=this.account.status();if(!after.configured||after.musicAccountId!==account||after.settings_version!==state.settings_version)throw Error('As preferências da conexão mudaram durante a curadoria.');
+   const after=this.account.status();if(!after.configured||after.musicAccountId!==account||after.settings_version!==state.settings_version)throw Error(rwText("Connection preferences changed during curation."));
    if(input.candidates?.length!==0&&require('./curator-retry.cjs').defer(this,task,value)){this.publishReady(account);return;}
    if(task.kind==='dailyResearch')this.storeLeads(task,value.albums);
    this.db.run('INSERT INTO curator_results VALUES(?,?,?,?,?,?) ON CONFLICT(task_id) DO NOTHING',task.id,account,task.kind,task.entity_id,this.now(),json(value));
@@ -293,7 +295,7 @@ class Curator {
   return this.db.all("SELECT DISTINCT a.* FROM curator_album_leads l JOIN albums a ON a.id=l.album_id LEFT JOIN release_resolutions r ON r.album_id=a.id WHERE l.account_id=? AND (r.album_id IS NULL OR r.state<>'verified' AND r.next_retry<=?) ORDER BY l.created_at DESC LIMIT 24",account,this.now()).map(a=>({...a,artist:this.db.get('SELECT id,name,spotify_id FROM artists WHERE id=?',a.artist_id)}));
  }
  catalogResolved(account,body){
-  if(!this.db.get('SELECT 1 n FROM curator_album_leads WHERE account_id=? AND album_id=?',account,body.albumId))throw Error('Álbum não pertence à pesquisa desta biblioteca.');
+  if(!this.db.get('SELECT 1 n FROM curator_album_leads WHERE account_id=? AND album_id=?',account,body.albumId))throw Error(rwText("Album outside this library’s research."));
   const value=require('./insights.cjs').resolveRelease(this.db,body,this.now());
   if(body.state==='verified'){
    const album=this.db.get('SELECT * FROM albums WHERE id=?',body.albumId),artist=this.db.get('SELECT * FROM artists WHERE id=?',album.artist_id),native=body.album.artists.find(a=>norm(a.name)===artist.name_key);
@@ -334,8 +336,8 @@ class Curator {
   return {...base,items:base.items.map(a=>albumData(this.db,account,a))};
  }
  activity(account,{kind,entityId,contextId='',entity}){
-  if(!['playlist_add','album_save','track_save','artist_follow'].includes(kind)||typeof entityId!=='string'||entityId.length>200)throw Error('Adição inválida.');
-  if(kind==='playlist_add'&&!this.db.get('SELECT id FROM playlists WHERE account_id=? AND owner_id=? AND (id=? OR spotify_id=?)',account,account,contextId,contextId))throw Error('Playlist não pertence ao usuário.');
+  if(!['playlist_add','album_save','track_save','artist_follow'].includes(kind)||typeof entityId!=='string'||entityId.length>200)throw Error(rwText("Invalid addition."));
+  if(kind==='playlist_add'&&!this.db.get('SELECT id FROM playlists WHERE account_id=? AND owner_id=? AND (id=? OR spotify_id=?)',account,account,contextId,contextId))throw Error(rwText("Playlist belongs to another user."));
   const prior=this.db.get('SELECT at FROM curator_activity WHERE account_id=? AND kind=? AND entity_id=? AND context_id=? ORDER BY at DESC LIMIT 1',account,kind,entityId,contextId);if(prior&&this.now()-prior.at<60000)return {ok:true};
   this.db.run('INSERT INTO curator_activity VALUES(?,?,?,?,?,?,?)',randomUUID(),account,kind,entityId,contextId,this.now(),json({name:clean(entity?.name,200),artists:(entity?.artists||[]).slice(0,10).map(a=>({id:clean(a.id,120),name:clean(a.name,160)}))}));return {ok:true};
  }

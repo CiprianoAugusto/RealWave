@@ -17,7 +17,7 @@ const ready=setInterval(()=>{
   if(!document.body||!sp?.Platform?.LibraryAPI||!(sp.Platform.UserAPI||sp.Platform.username)||!sp.Player||!sp.Platform.PlayerAPI){
     if(Date.now()-readySince>90000){
       clearInterval(ready);
-      sp?.showNotification?.('RealWave não encontrou as APIs do Spotify. Abra Iniciar RealWave para verificar a instalação.',true);
+      sp?.showNotification?.(rwText("Spotify APIs unavailable. Run Start RealWave to check the installation."),true);
     }
     return;
   }

@@ -1,11 +1,11 @@
-# Distribuição e dependências
+# Distributions and dependencies
 dist/
 node_modules/
 .DS_Store
 __pycache__/
 *.log
 
-# Instalações, arquivos de trabalho e dados locais
+# Local installations, working files and personal data
 spicetify/backups/
 spicetify/build/
 spicetify/runtime/

@@ -1,4 +1,6 @@
 'use strict';
+const rwText=require('../lib/language.cjs');
+
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const {join}=path;
 const read=file=>fs.readFileSync(file,'utf8');
@@ -11,7 +13,7 @@ function write(file,value){
 // Only the backup/preprocess step runs. Spicetify never applies changes to the live Apps folder.
 function profile(work,resources,version){
   const config=join(work,'profile'),state=join(work,'state'),prefs=join(work,'prefs');
-  if(/[\r\n]/.test(resources+work)||!/^\d+(\.\d+){2,3}$/.test(version))throw Error('Caminho ou versão inválida.');
+  if(/[\r\n]/.test(resources+work)||!/^\d+(\.\d+){2,3}$/.test(version))throw Error(rwText("Invalid path or version."));
   mkdir(state);
   write(prefs,'app.last-launched-version="'+version+'"\n');
   write(join(config,'config-xpui.ini'),`[Setting]
@@ -56,12 +58,12 @@ function assemble(work,cli,template,connection,output=join(work,'Ready')){
   const core=fs.existsSync(join(xpui,'xpui-modules.js'))?'xpui-modules.js':'xpui.js';
   const source=read(join(xpui,core)),html=read(join(xpui,'index.html'));
   if(!source.includes('Spicetify._platform=')||!html.includes('helper/spicetifyWrapper.js')||!html.includes('</body>'))
-    throw Error('O Spicetify não expôs as APIs necessárias nesta versão. Spotify preservado.');
+    throw Error(rwText("This version of Spicetify did not expose the required APIs. Spotify preserved."));
   new vm.Script(source,{filename:core});
   let page=html;
   if(core==='xpui-modules.js'){
     const script=/<script\b[^>]*src=["']\/?xpui-snapshot\.js["'][^>]*><\/script>/;
-    if(!script.test(page))throw Error('Carregador do Spotify incompatível.');
+    if(!script.test(page))throw Error(rwText("Incompatible Spotify loader."));
     page=page.replace(script,'<script defer="defer" src="/xpui-modules.js"></script>$&');
   }
   page=page.replace('<!-- spicetify helpers -->',
@@ -70,7 +72,7 @@ function assemble(work,cli,template,connection,output=join(work,'Ready')){
   const extension=template
     .replace('const installedQueries = {};','const installedQueries = '+JSON.stringify(definitions)+';')
     .replace('const REALWAVE_DATA_CONNECTION=null;',()=> 'const REALWAVE_DATA_CONNECTION='+JSON.stringify({port:connection.port,token:connection.token})+';');
-  if(!extension.includes(JSON.stringify(connection.token)))throw Error('Falha na conexão da interface.');
+  if(!extension.includes(JSON.stringify(connection.token)))throw Error(rwText("Interface connection failed."));
   new vm.Script(extension);
   const dest=join(output,'xpui'),entry=join(xpui,'index.html');
   fs.cpSync(raw,output,{recursive:true,filter:src=>src!==entry,force:false,errorOnExist:true});

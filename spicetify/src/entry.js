@@ -9,14 +9,15 @@ function RealWaveSkin() {
 
 function openRealWave(host,onLeave) {
     let disposed=false,cleanup;
+    host.lang=rwText.locale;
     const shadow=host.shadowRoot || host.attachShadow({mode:'open'});
     const style=document.createElement('style');style.textContent=REALWAVE_CSS;shadow.append(style);
     const shell=document.createElement('div');shell.className='realwave-shell';shell.innerHTML=REALWAVE_HTML;shell.inert=true;shell.setAttribute('aria-busy','true');shadow.append(shell);
-    const loading=document.createElement('div');loading.className='rw-startup';loading.setAttribute('role','status');loading.textContent='Abrindo sua biblioteca…';shadow.append(loading);
+    const loading=document.createElement('div');loading.className='rw-startup';loading.setAttribute('role','status');loading.textContent=rwText("Opening your library…");shadow.append(loading);
     let bridge,backend;
     (async()=>{
       let restored;
-      try{restored=await RealWaveStorage.latest();}catch{shell.querySelector('#progress').textContent='Cache indisponível · exporte um backup antes de fechar';}
+      try{restored=await RealWaveStorage.latest();}catch{shell.querySelector('#progress').textContent=rwText("Cache unavailable · export a backup before closing");}
       if(disposed)return;
       bridge=RealWaveNative.createBridge(Spicetify,{Service:RealWaveService,seed:REALWAVE_SEED,restored,persist:s=>RealWaveStorage.append(s)});
       if(onLeave){
@@ -38,6 +39,6 @@ function openRealWave(host,onLeave) {
       // Make the approved RealWave shell the active app, retaining Spotify's title bar.
       document.documentElement.classList.add('realwave-skin-active');
       await bridge.call('diagnose');
-    })().catch(()=>{if(!disposed){loading.textContent='Não foi possível abrir o RealWave.';const back=document.createElement('button');back.textContent='Voltar ao Spotify';back.onclick=onLeave||(()=>Spicetify.Platform.History.push('/home'));loading.append(back);shell.querySelector('#main').textContent='Não foi possível iniciar a integração com o Spotify. Volte à interface original e abra RealWave novamente.';}});
+    })().catch(()=>{if(!disposed){loading.textContent=rwText("Unable to open RealWave.");const back=document.createElement('button');back.textContent=rwText("Back to Spotify");back.onclick=onLeave||(()=>Spicetify.Platform.History.push('/home'));loading.append(back);shell.querySelector('#main').textContent=rwText("Spotify integration failed to start. Return to the original interface and open RealWave again.");}});
     return()=>{disposed=true;cleanup?.();backend?.destroy();bridge?.destroy();document.documentElement.classList.remove('realwave-skin-active');};
 }

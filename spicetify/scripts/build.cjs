@@ -16,7 +16,7 @@ html=html.replace('RealWave Desktop · 0.2','RealWave · Spotify Skin').replace(
 html=html.replace(/<nav>[\s\S]*?<\/nav>/,'<nav><button data-page="discover">✦ <span>Descobrir</span></button><button data-page="library">▤ <span>Biblioteca</span></button></nav>');
 html=html.replace(/<div class="side-caption">[\s\S]*?<div id="sideCollections"><\/div>/,'<div id="sideCollections" hidden></div>');
 html=html.replace('data-action="connect" class="connect"','data-action="rwSettings" class="connect" aria-label="Perfil e configurações"');
-html=html.replace('⚙ Conta e recursos','⚙ Configurações').replace('RealWave · Spotify Skin','RealWave · 0.16');
+html=html.replace('⚙ Conta e recursos','⚙ Configurações').replace('RealWave · Spotify Skin','RealWave · 0.17');
 html=html.replace('data-action="sync" class="subtle">↻ Sincronizar','data-action="rwSyncData" class="subtle">↻ Sync RealWave Data');
 html=html.replace('<div class="brand"><span>≈</span>', '<div class="brand"><span>'+brandIcon+'</span>');
 html=html.replace('</nav>','<button data-page="listening">◷ <span>Para ouvir</span></button><button data-page="graph">⌘ <span>Mapa da música</span></button><button data-page="recommendations">◴ <span>Histórico de indicações</span></button></nav>');
@@ -29,17 +29,22 @@ css+='\n:host{display:block}.realwave-shell{position:fixed;inset:0;z-index:21474
 css+='\n'+read('spicetify/src/product.css')+'\n'+read('spicetify/src/listening.css')+'\n'+read('spicetify/src/precision.css')+'\n'+read('spicetify/src/experience-v6.css')+'\n'+read('spicetify/src/experience-v7.css')+'\n'+read('spicetify/src/experience-v8.css')+'\n'+read('spicetify/src/experience-v9.css')+'\n'+read('spicetify/src/experience-v10.css')+'\n'+read('spicetify/src/experience-v11.css')+'\n'+read('spicetify/src/experience-v12.css');
 css+='\n'+read('spicetify/src/experience-v13.css');
 css+='\n'+brand.styles()+'\n'+read('spicetify/src/experience-v14.css')+'\n'+read('spicetify/src/experience-v15.css')+'\n'+read('spicetify/src/experience-v16.css')+'\n'+read('spicetify/src/card-actions.css');
-let ui=read('ui/app.js').replace("$('#seek').value=player.progress_ms;","if(!rwSeekHeld('seek'))$('#seek').value=player.progress_ms;").replaceAll("settings:'Conta e recursos'","settings:'Configurações'");
+let ui=read('ui/app.js').replace("$('#seek').value=player.progress_ms;","if(!rwSeekHeld('seek'))$('#seek').value=player.progress_ms;").replaceAll('settings:rwText("Account and features")','settings:rwText("Settings")');
 ui=ui.replace('`<button class="${cls}" data-action=', '`<button type="button" class="${cls}" data-action=');
 ui=ui.replace("$('#togglePlay').textContent=player.is_playing?'Ⅱ':'▶';","if(!$('#togglePlay').dataset.rwIcon)$('#togglePlay').textContent=player.is_playing?'Ⅱ':'▶';");
 ui=ui.replace("$('#now').innerHTML=","if(false)$('#now').innerHTML=");
 ui=ui.replace('const image=(src,alt=', 'let image=(src,alt=');
 ui=ui.replace("if(e.type==='state')safe(()=>load(!busy&&!$('#dialog').open))();","if(e.type==='state')safe(()=>load(false))();");
-ui=ui.replaceAll('Filtrar por faixa, artista ou álbum','Filtrar biblioteca · Enter para buscar no catálogo');
+ui=ui.replaceAll('rwText("Filter by track, artist or album")','rwText("Filter library · Enter to search the catalog")');
 ui=ui.replace('function rows(list,{reorder=false,modalMode=false}={}){','function rows(list,{reorder=false,modalMode=false}={}){reorder=false;');
 ui=ui.replace('Spotify Web API · cache local','Spotify instalado · cache local').replace('A Web API não entrega uma ficha completa de produtores, músicos de sessão ou instrumentos. Esses créditos não foram inventados nem transformados em campos para preencher.','Os campos exibidos vieram dos metadados recebidos. Créditos ausentes não foram inventados.');
+const terms=require('../../lib/language.cjs').shell;
+const englishHtml=Object.entries(terms).sort((a,b)=>b[0].length-a[0].length)
+ .reduce((s,[pt,en])=>s.replaceAll(pt,en),html);
 const code=[
   '"use strict";',
+  'const RealWaveLanguage=(()=>{const module={exports:{}};'+read('lib/language.cjs')+';return module.exports;})();',
+  'const rwText=RealWaveLanguage;',
   'const RealWaveListening=(()=>{const module={exports:{}};'+read('lib/listening-plan.cjs')+';return module.exports;})();',
   'const RealWaveGenres=(()=>{const module={exports:{}};'+read('lib/genre-navigation.cjs')+';return module.exports;})();',
   'const RealWaveBrand=(()=>{const module={exports:{}};'+read('spicetify/src/brand.cjs')+';return module.exports;})();',
@@ -47,7 +52,7 @@ const code=[
   'const RealWaveNative=(()=>{const module={exports:{}};'+native+';return module.exports;})();',
   'const RealWaveModel=(()=>{const module={exports:{}};'+model+';return module.exports;})();',
   'const RealWaveService=(()=>{const Cache=RealWaveNative.MemoryCache,DAY=86400000,randomUUID=()=>crypto.randomUUID();const {track,profile,rank,key}=RealWaveModel;const module={exports:{}};'+service+';return module.exports.Service;})();',
-  'const REALWAVE_HTML='+JSON.stringify(html)+';',
+  'const REALWAVE_HTML=rwText.portuguese?'+JSON.stringify(html)+':'+JSON.stringify(englishHtml)+';',
   'const REALWAVE_CSS='+JSON.stringify(css)+';',
   'const REALWAVE_SEED='+JSON.stringify(seed)+';',
   'const REALWAVE_DATA_CONNECTION='+JSON.stringify(dataConnection)+';',
@@ -67,8 +72,4 @@ if(portable){
   process.stdout.write(extension);
   return;
 }
-if(process.argv.includes('--check')){
-  console.log('Interface validada em memória.');
-  process.exit(0);
-}
-console.log('Use npm run dist para gerar os pacotes do RealWave.');
+console.log('RealWave interface validated in memory.');

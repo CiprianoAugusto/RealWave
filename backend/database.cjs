@@ -1,8 +1,10 @@
 'use strict';
+const rwText=require('../lib/language.cjs');
+
 const {DatabaseSync}=require('node:sqlite');
 const {randomUUID,createHash}=require('node:crypto');
 const fs=require('node:fs'),path=require('node:path');
-const norm=s=>String(s||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+const norm=s=>String(s||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu,' ').trim().normalize('NFC');
 const json=v=>JSON.stringify(v ?? null),parse=s=>{try{return JSON.parse(s);}catch{return null;}};
 const idOf=v=>String(v?.id||v?.uri||(typeof v==='string'?v:'')).split(':').at(-1);
 const stamp=()=>Date.now();
@@ -75,7 +77,7 @@ class Database {
     const externalId=input.external_id;
     if(!old&&externalId)old=this.artistByIdentifier(source,externalId);
     const id=old?.id || (spotifyId?'spotify:'+spotifyId:mbid?'musicbrainz:'+mbid:source+':'+createHash('sha256').update(norm(input.name)+'|'+(externalId||'')).digest('hex').slice(0,24));
-    if(!input.name&&!old)throw Error('Artista sem nome.');
+    if(!input.name&&!old)throw Error(rwText("Missing artist name."));
     const name=input.name||old.name,image=imageUrl(input.images?.[0]) || imageUrl(input.image) || old?.image || null;
     this.run(`INSERT INTO artists(id,name,name_key,spotify_id,mbid,image,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,name_key=excluded.name_key,spotify_id=COALESCE(artists.spotify_id,excluded.spotify_id),mbid=COALESCE(artists.mbid,excluded.mbid),image=COALESCE(excluded.image,artists.image),updated_at=excluded.updated_at`,id,name,norm(name),spotifyId||null,mbid,image,stamp());
     if(spotifyId)this.identifier(id,'spotify',spotifyId,1);
@@ -85,7 +87,7 @@ class Database {
   }
   identifier(artistId,source,value,confidence){
     const previous=this.artistByIdentifier(source,value);
-    if(previous&&previous.id!==artistId){this.identityIssue(artistId,source,[{id:previous.id,value}],'Identificador já associado; correspondência não mesclada automaticamente.');return false;}
+    if(previous&&previous.id!==artistId){this.identityIssue(artistId,source,[{id:previous.id,value}],rwText("Identifier already assigned. No automatic merge."));return false;}
     this.run('INSERT INTO identifiers(source,value,artist_id,confidence,observed_at) VALUES(?,?,?,?,?) ON CONFLICT(source,value) DO UPDATE SET confidence=MAX(identifiers.confidence,excluded.confidence),observed_at=excluded.observed_at',source,String(value),artistId,confidence,stamp());return true;
   }
   identityIssue(artistId,source,candidates,reason){this.run('INSERT INTO identity_candidates VALUES(?,?,?,?,?,?)',randomUUID(),artistId,source,json(candidates),reason,stamp());}
@@ -125,9 +127,9 @@ class Database {
     return id;
   }
   startSync(snapshot){
-    const user=snapshot.user;if(!user?.id)throw Error('Conta Spotify não identificada.');
+    const user=snapshot.user;if(!user?.id)throw Error(rwText("Spotify account unidentified."));
     return this.transaction(()=>{
-      const now=stamp(),syncId=randomUUID();this.run("UPDATE syncs SET state='interrupted',finished_at=?,error='Uma nova sincronização foi iniciada; os dados anteriores foram preservados.' WHERE account_id=? AND state='scanning'",now,user.id);this.run('INSERT INTO accounts VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name',user.id,user.display_name||user.id,now);
+      const now=stamp(),syncId=randomUUID();this.run("UPDATE syncs SET state='interrupted',finished_at=?,error='New sync started. Previous data preserved.' WHERE account_id=? AND state='scanning'",now,user.id);this.run('INSERT INTO accounts VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name',user.id,user.display_name||user.id,now);
       this.run('INSERT INTO syncs(id,account_id,started_at,state,playlists_total) VALUES(?,?,?,?,?)',syncId,user.id,now,'scanning',snapshot.playlists?.length||0);
       const artists=Array.isArray(snapshot.artists)?snapshot.artists:Object.values(snapshot.artists||{});
       for(const input of artists){const a=this.ensureArtist(input);if(input.followed)this.membership(user.id,a.id,'followed','',syncId);}
@@ -139,19 +141,19 @@ class Database {
   }
   membership(accountId,artistId,relation,context,syncId){this.run('INSERT INTO memberships VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING',accountId,artistId,relation,context||'',syncId,stamp());}
   importTracks(syncId,tracks,likedIds=[]){
-    const sync=this.get('SELECT * FROM syncs WHERE id=?',syncId);if(!sync||sync.state!=='scanning')throw Error('Sincronização não está aberta.');
-    if(!Array.isArray(tracks)||tracks.length>500)throw Error('Lote de faixas inválido.');
+    const sync=this.get('SELECT * FROM syncs WHERE id=?',syncId);if(!sync||sync.state!=='scanning')throw Error(rwText("Sync is not open."));
+    if(!Array.isArray(tracks)||tracks.length>500)throw Error(rwText("Invalid track batch."));
     const liked=new Set(likedIds);
     return this.transaction(()=>{for(const t of tracks)this.importTrack(t,sync.account_id,syncId,liked.has(t.id)?'liked':'library');return {tracks:tracks.length};});
   }
   importTrack(t,accountId,syncId,relation,context=''){
     const artists=(t.artists||[]).filter(a=>a.id&&a.name).map(a=>this.ensureArtist(a));
     const id=this.track({...t,source:'spotify'},artists);
-    for(const a of artists)this.membership(accountId,a.id,relation,context,syncId);return id;
+    for(const a of artists)this.membership(accountId,a.id,relation,relation==='liked'?id:context,syncId);return id;
   }
   playlistHeader(p,accountId){p={...p,name:text(p.name)||'',description:text(p.description)||'',image:imageUrl(p.image)||imageUrl(p.images?.[0])};const id=accountId+':'+p.id;this.run('INSERT INTO playlists VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,image=excluded.image,owner_id=COALESCE(excluded.owner_id,playlists.owner_id),updated_at=excluded.updated_at',id,accountId,p.name,p.description||'',p.image||p.images?.[0]?.url||null,p.id,p.owner?.id||null,stamp());return id;}
   importPlaylist(syncId,p,tracks){
-    const sync=this.get('SELECT * FROM syncs WHERE id=?',syncId);if(!sync||sync.state!=='scanning')throw Error('Sincronização não está aberta.');
+    const sync=this.get('SELECT * FROM syncs WHERE id=?',syncId);if(!sync||sync.state!=='scanning')throw Error(rwText("Sync is not open."));
     return this.transaction(()=>{const id=this.playlistHeader(p,sync.account_id);
       tracks.forEach((t,position)=>{const track=this.importTrack(t,sync.account_id,syncId,'playlist',p.id);if(track)this.run('INSERT INTO playlist_items VALUES(?,?,?,?) ON CONFLICT DO NOTHING',id,syncId,position,track);});
       require('./library.cjs').imported(this,syncId,p);this.run('UPDATE syncs SET playlists_done=playlists_done+1 WHERE id=?',syncId);return {tracks:tracks.length};});
@@ -197,7 +199,7 @@ class Database {
     const bucket=Math.floor(stamp()/period),key=[source,kind,entityId,bucket,payload.offset??''].join('|'),id=randomUUID();this.run('INSERT INTO jobs(id,dedupe_key,source,kind,entity_id,payload,status,priority,run_after,created_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(dedupe_key) DO UPDATE SET priority=MIN(jobs.priority,excluded.priority) WHERE jobs.priority>excluded.priority AND jobs.status IN (\'pending\',\'retry\',\'waiting_key\')',id,key,source,kind,entityId,json(payload),'pending',priority,stamp(),stamp());}
   logJob(id,event,details){this.run('INSERT INTO job_events VALUES(?,?,?,?,?)',randomUUID(),id,event,details||null,stamp());}
   history(event){
-    if(!event.accountId||!event.trackId||!Number.isFinite(event.listenedMs)||event.listenedMs<1000||event.listenedMs>24*3600000||event.startedAt>stamp()+60000)throw Error('Evento de escuta inválido.');
+    if(!event.accountId||!event.trackId||!Number.isFinite(event.listenedMs)||event.listenedMs<1000||event.listenedMs>24*3600000||event.startedAt>stamp()+60000)throw Error(rwText("Invalid listening event."));
     const artists=(event.artists||[]).filter(a=>a.id&&a.name).map(a=>this.ensureArtist(a));
     if(event.track?.name)this.track({...event.track,id:event.trackId,title:event.track.name,album:event.track.album?.name,albumId:event.track.album?.id,duration:event.track.duration_ms,source:'spotify'},artists);
     const id=event.id||randomUUID();this.run('INSERT INTO listening_observations VALUES(?,?,?) ON CONFLICT DO NOTHING',id,Math.round(event.listenedMs),stamp());

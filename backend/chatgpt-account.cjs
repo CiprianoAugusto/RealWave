@@ -1,6 +1,7 @@
+"use strict";
+const rwText=require('../lib/language.cjs');
 // Official SIWC protocol; adapted from the user-owned Orbit implementation.
 // Credentials are private, versioned, and separate from Spotify and other apps.
-"use strict";
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
@@ -21,7 +22,7 @@ class AuthorizationError extends Error {
 }
 const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && (0, node_crypto_1.timingSafeEqual)(x, y); };
 function authURL(value) { const u = new URL(value); if (u.origin !== ISSUER || u.username || u.password || u.hash)
-    throw Error('Endereço de autenticação OpenAI inválido.'); return u.href; }
+    throw Error(rwText("Invalid OpenAI authentication address.")); return u.href; }
 // Own OAuth identity and credentials: never imports Hunter/Codex/browser sessions.
 // Protocol: https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt
 class ChatGPTAccount {
@@ -53,7 +54,7 @@ class ChatGPTAccount {
         this.db.prepare('INSERT INTO chatgpt_account_versions(created_at,config,secret_file) VALUES(?,?,?)').run(this.now(), JSON.stringify(config), file);
     }
     tokens(saved) { if (!saved.secret_file)
-        throw Error('Conecte sua conta ChatGPT no RealWave.'); return JSON.parse(node_fs_1.default.readFileSync(saved.secret_file, 'utf8')); }
+        throw Error(rwText("Connect your ChatGPT account in RealWave.")); return JSON.parse(node_fs_1.default.readFileSync(saved.secret_file, 'utf8')); }
     status() {
         const s = this.saved(), c = s?.config, connected = !!c?.profile && !c.reconnect_required && !!s?.secret_file && node_fs_1.default.existsSync(s.secret_file);
         return { connected, sharing: connected && !!c?.profile?.sharing, configured: connected && !!c?.profile?.sharing && !!c?.model && c.execution === 'account' && c.enabled === true, email: connected ? c?.profile?.email ?? '' : '', model: c?.model ?? '', execution: c?.execution ?? 'account', enabled: c?.enabled === true, dailyLimit: c?.dailyLimit ?? 4, webSearch: c?.webSearch === true, musicAccountId: c?.musicAccountId ?? null, models: this.modelCache?.identity === c?.profile?.id ? this.modelCache?.items : [], activated_at: c?.activated_at ?? 0, settings_version: c?.settings_version ?? 0, pending: !!this.pending && this.pending.expires_at > this.now(), error: c?.error ?? null, requires_login: !!c?.reconnect_required, manage_url: 'https://chatgpt.com/settings' };
@@ -64,7 +65,7 @@ class ChatGPTAccount {
         let size = 0;
         const reader = response.body?.getReader();
         if (!reader)
-            throw Error('A OpenAI retornou uma resposta vazia.');
+            throw Error(rwText("OpenAI returned an empty response."));
         for (;;) {
             const { value, done } = await reader.read();
             if (done)
@@ -72,7 +73,7 @@ class ChatGPTAccount {
             size += value.length;
             if (size > limit) {
                 await reader.cancel();
-                throw Error('Resposta OpenAI acima do limite.');
+                throw Error(rwText("OpenAI response exceeds limit."));
             }
             chunks.push(value);
         }
@@ -83,10 +84,10 @@ class ChatGPTAccount {
             return this.metadataCache.value;
         const r = await this.request(ISSUER + '/.well-known/openid-configuration', { signal: AbortSignal.timeout(15000), redirect: 'error' });
         if (!r.ok)
-            throw Error('Não foi possível preparar o login do ChatGPT.');
+            throw Error(rwText("Unable to prepare ChatGPT sign-in."));
         const m = await this.json(r);
         if (m.issuer !== ISSUER)
-            throw Error('Provedor de identidade inválido.');
+            throw Error(rwText("Invalid identity provider."));
         for (const k of ['authorization_endpoint', 'token_endpoint', 'jwks_uri'])
             authURL(m[k]);
         this.metadataCache = { value: m, until: this.now() + 300000 };
@@ -94,13 +95,13 @@ class ChatGPTAccount {
     }
     async beginLogin(callback, accountId) {
         if (!accountId || !this.db.prepare('SELECT id FROM accounts WHERE id=?').get(accountId))
-            throw Error('Conecte a biblioteca do Spotify antes do ChatGPT.');
+            throw Error(rwText("Connect your Spotify library before ChatGPT."));
         const current = this.saved()?.config;
         if (current?.musicAccountId && current.musicAccountId !== accountId)
-            throw Error('Esta conexão ChatGPT pertence a outra biblioteca local.');
+            throw Error(rwText("ChatGPT is connected to another local library."));
         const u = new URL(callback);
         if (u.protocol !== 'http:' || u.hostname !== '127.0.0.1' || u.username || u.password || u.search || u.hash || u.pathname !== '/auth/chatgpt/callback')
-            throw Error('Retorno local de login inválido.');
+            throw Error(rwText("Invalid sign-in callback."));
         if (this.pending?.url && this.pending.expires_at > this.now() && this.pending.redirect === u.href)
             return { url: this.pending.url, expires_at: this.pending.expires_at };
         const m = await this.metadata();
@@ -134,52 +135,52 @@ class ChatGPTAccount {
             }
             catch { }
             const reconnect = r.status === 401 || r.status === 403 || ['invalid_grant', 'invalid_client', 'access_denied'].includes(code);
-            throw new AuthorizationError(reconnect ? 'A autorização ChatGPT foi recusada. Conecte novamente.' : 'Não foi possível renovar a autorização ChatGPT agora. Tente mais tarde.', reconnect);
+            throw new AuthorizationError(reconnect ? rwText("ChatGPT declined authorization. Reconnect.") : rwText("Could not renew ChatGPT authorization. Try again later."), reconnect);
         }
         const value = await this.json(r);
         if (typeof value.access_token !== 'string' || !value.access_token || typeof value.expires_in !== 'number' || !Number.isFinite(value.expires_in) || value.expires_in <= 0)
-            throw Error('A OpenAI retornou uma autorização incompleta.');
+            throw Error(rwText("OpenAI returned an incomplete authorization."));
         return value;
     }
     async identity(jwt, client, nonce) {
         if (typeof jwt !== 'string' || jwt.length > 64000)
-            throw Error('Identidade ChatGPT inválida.');
+            throw Error(rwText("Invalid ChatGPT identity."));
         const parts = jwt.split('.');
         if (parts.length !== 3)
-            throw Error('Identidade ChatGPT inválida.');
+            throw Error(rwText("Invalid ChatGPT identity."));
         const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString()), claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString());
         if (header.alg !== 'RS256' || typeof header.kid !== 'string')
-            throw Error('Assinatura de identidade inválida.');
+            throw Error(rwText("Invalid identity signature."));
         const m = await this.metadata(), r = await this.request(authURL(m.jwks_uri), { signal: AbortSignal.timeout(15000), redirect: 'error' });
         if (!r.ok)
-            throw Error('Não foi possível verificar a identidade ChatGPT.');
+            throw Error(rwText("Unable to verify ChatGPT identity."));
         const keys = (await this.json(r)).keys, key = Array.isArray(keys) ? keys.find(k => k.kid === header.kid && k.kty === 'RSA' && (!k.use || k.use === 'sig')) : undefined;
         if (!key || !(0, node_crypto_1.verify)('RSA-SHA256', Buffer.from(parts[0] + '.' + parts[1]), (0, node_crypto_1.createPublicKey)({ key, format: 'jwk' }), Buffer.from(parts[2], 'base64url')))
-            throw Error('Assinatura de identidade inválida.');
+            throw Error(rwText("Invalid identity signature."));
         const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud], now = this.now() / 1000;
         if (claims.iss !== ISSUER || !aud.includes(client) || claims.azp && claims.azp !== client || typeof claims.exp !== 'number' || claims.exp <= now || claims.nbf && claims.nbf > now + 60 || typeof claims.nonce !== 'string' || !same(claims.nonce, nonce) || typeof claims.sub !== 'string' || !claims.sub)
-            throw Error('Identidade ou validade da autorização ChatGPT inválida.');
+            throw Error(rwText("ChatGPT identity or authorization invalid."));
         return claims;
     }
     async completeLogin(params) {
         const p = this.pending;
         if (!p || p.expires_at <= this.now() || params.getAll('state').length !== 1 || !same(params.get('state') ?? '', p.state))
-            throw Error('O login expirou ou o retorno não corresponde ao RealWave. Inicie novamente.');
+            throw Error(rwText("Sign-in expired or callback mismatch. Start again."));
         this.pending = undefined;
         if (params.has('error'))
-            throw Error('A autorização não foi concluída. Volte ao RealWave para tentar novamente.');
+            throw Error(rwText("Authorization incomplete. Return to RealWave and retry."));
         const client = params.get('client_id') || p.client_id, code = params.get('code');
         if (!code || params.getAll('code').length !== 1 || params.getAll('client_id').length > 1 || !client || client.length > 500 || /\s/.test(client) || client === 'dynamic_agent_client' || p.client_id !== 'dynamic_agent_client' && client !== p.client_id)
-            throw Error('Registro do RealWave no ChatGPT inválido.');
+            throw Error(rwText("Invalid RealWave registration with ChatGPT."));
         // Preserve registration even if the authorization code expires during exchange.
         const before = this.saved();
         this.persist({ ...before.config, client_id: client });
         const value = await this.token({ grant_type: 'authorization_code', client_id: client, code, code_verifier: p.verifier, redirect_uri: p.redirect, resource: RESOURCE });
         const claims = await this.identity(value.id_token, client, p.nonce);
         if (p.subject && claims.sub !== p.subject)
-            throw Error('Use a mesma conta ChatGPT para reconectar este perfil do RealWave.');
+            throw Error(rwText("Reconnect this profile with the same ChatGPT account."));
         if (!String(value.scope ?? '').split(' ').includes('chatgpt.tokens.use.direct'))
-            throw Error('Autorize o uso do seu plano ChatGPT para gerar respostas no RealWave.');
+            throw Error(rwText("Authorize your ChatGPT plan to generate responses in RealWave."));
         const current = this.saved().config;
         this.persist({ ...current, profile: { id: (0, node_crypto_1.randomUUID)(), subject: claims.sub, email: typeof claims.email === 'string' ? claims.email : '', sharing: true, expires_at: this.now() + value.expires_in * 1000 }, enabled: true, reconnect_required: false, error: undefined, settings_version: current.settings_version + 1 }, { access_token: value.access_token, refresh_token: value.refresh_token, id_token: value.id_token });
         this.modelCache = undefined;
@@ -190,13 +191,13 @@ class ChatGPTAccount {
     async access() {
         const saved = this.saved();
         if (!saved?.config.profile || saved.config.reconnect_required)
-            throw Error('Conecte sua conta ChatGPT no RealWave.');
+            throw Error(rwText("Connect your ChatGPT account in RealWave."));
         const t = this.tokens(saved);
         if (saved.config.profile.expires_at > this.now() + 90000)
             return t.access_token;
         if (!t.refresh_token) {
-            this.fail('Sua autorização ChatGPT expirou. Conecte novamente.', true);
-            throw Error('Sua autorização ChatGPT expirou. Conecte novamente.');
+            this.fail(rwText("ChatGPT authorization expired. Reconnect."), true);
+            throw Error(rwText("ChatGPT authorization expired. Reconnect."));
         }
         if (!this.refresh)
             this.refresh = (async () => {
@@ -204,14 +205,14 @@ class ChatGPTAccount {
                     const value = await this.token({ grant_type: 'refresh_token', client_id: saved.config.client_id, refresh_token: t.refresh_token, resource: RESOURCE });
                     const latest = this.saved();
                     if (latest.config.profile?.id !== saved.config.profile?.id)
-                        throw Error('A conexão ChatGPT mudou durante a renovação.');
+                        throw Error(rwText("ChatGPT connection changed during renewal."));
                     if (value.scope && !String(value.scope).split(' ').includes('chatgpt.tokens.use.direct'))
-                        throw new AuthorizationError('A permissão de uso do plano ChatGPT não foi renovada.', true);
+                        throw new AuthorizationError(rwText("ChatGPT plan permission was not renewed."), true);
                     this.persist({ ...latest.config, profile: { ...latest.config.profile, expires_at: this.now() + value.expires_in * 1000 }, error: undefined }, { ...t, access_token: value.access_token, refresh_token: value.refresh_token ?? t.refresh_token, id_token: value.id_token ?? t.id_token });
                     return value.access_token;
                 }
                 catch (error) {
-                    const reconnect = error instanceof AuthorizationError && error.reconnect, message = reconnect ? 'Reconecte sua conta ChatGPT para renovar a autorização.' : 'Não foi possível renovar a autorização ChatGPT agora. O RealWave tentará novamente.';
+                    const reconnect = error instanceof AuthorizationError && error.reconnect, message = reconnect ? rwText("Reconnect ChatGPT to renew authorization.") : rwText("Unable to renew ChatGPT authorization. RealWave will retry.");
                     if (this.saved()?.config.profile?.id === saved.config.profile?.id)
                         this.fail(message, reconnect);
                     throw Error(message);
@@ -220,14 +221,14 @@ class ChatGPTAccount {
         return this.refresh;
     }
     httpError(status) {
-        const text = status === 401 ? 'Sua autorização ChatGPT foi recusada. Conecte novamente.' : status === 403 ? 'O uso do plano ChatGPT não está autorizado para esta conexão.' : status === 429 ? 'O limite de uso ou de requisições da conta ChatGPT foi atingido. Tente mais tarde.' : `A conexão ChatGPT retornou HTTP ${status}. Tente novamente mais tarde.`;
+        const text = status === 401 ? rwText("ChatGPT authorization denied. Reconnect.") : status === 403 ? rwText("This connection cannot use the ChatGPT plan.") : status === 429 ? rwText("ChatGPT account limit reached. Try again later.") : `${rwText("ChatGPT returned HTTP")} ${status}${rwText(". Try again later.")}`;
         this.fail(text, status === 401 || status === 403);
         return Error(text);
     }
     async models(force = false) {
         const s = this.saved();
         if (!s?.config.profile?.sharing || s.config.reconnect_required)
-            throw Error('Conecte e autorize o uso do plano ChatGPT no RealWave.');
+            throw Error(rwText("Connect and authorize your ChatGPT plan in RealWave."));
         const identity = s.config.profile.id;
         if (!force && this.modelCache?.identity === s.config.profile.id && this.modelCache.until > this.now())
             return this.modelCache.items;
@@ -242,9 +243,9 @@ class ChatGPTAccount {
             const value = await this.json(r, 16 * 1024 * 1024), seen = new Set();
             const items = (Array.isArray(value.models) ? value.models : []).filter((m) => m.visibility === 'list' && typeof m.slug === 'string' && m.slug.length <= 160 && !seen.has(m.slug) && !!seen.add(m.slug)).map((m) => ({ id: m.slug, name: String(m.display_name || m.slug).slice(0, 200) }));
             if (this.saved()?.config.profile?.id !== identity)
-                throw Error('A conta mudou durante a consulta de modelos.');
+                throw Error(rwText("Account changed while loading models."));
             if (!items.length)
-                throw Error('Nenhum modelo está disponível para esta conta ChatGPT.');
+                throw Error(rwText("No models available for this ChatGPT account."));
             this.modelCache = { identity, items, until: this.now() + 300000 };
             return items;
         })();
@@ -263,7 +264,7 @@ class ChatGPTAccount {
         if (!r.ok)
             throw this.httpError(r.status);
         if (!r.body)
-            throw Error('O ChatGPT retornou uma resposta vazia.');
+            throw Error(rwText("ChatGPT returned an empty response."));
         const reader = r.body.getReader(), decoder = new TextDecoder();
         let buffer = '', text = '', completed = false, terminal, size = 0;
         const streamedItems=new Map(),streamedCitations=[];
@@ -276,7 +277,7 @@ class ChatGPTAccount {
             const event = JSON.parse(raw);
             if (event.type === 'response.failed' || event.type === 'error' || event.type === 'response.incomplete') {
                 const code = event.response?.error?.code ?? event.code;
-                const message = code === 'subscription_sharing_usage_limit_exceeded' ? 'O limite do seu plano ChatGPT foi atingido.' : code === 'subscription_sharing_usage_unavailable' ? 'O uso do plano ChatGPT está indisponível para esta conta.' : 'O ChatGPT não concluiu a resposta.';
+                const message = code === 'subscription_sharing_usage_limit_exceeded' ? rwText("ChatGPT plan limit reached.") : code === 'subscription_sharing_usage_unavailable' ? rwText("ChatGPT plan unavailable for this account.") : rwText("ChatGPT response incomplete.");
                 this.fail(message);
                 throw Error(message);
             }
@@ -286,7 +287,7 @@ class ChatGPTAccount {
                 text += String(event.delta ?? '');
             if (event.type === 'response.completed') {
                 if (event.response?.status && event.response.status !== 'completed')
-                    throw Error('A resposta ChatGPT foi interrompida.');
+                    throw Error(rwText("ChatGPT response interrupted."));
                 completed = true;
                 terminal = event.response;
             }
@@ -298,7 +299,7 @@ class ChatGPTAccount {
                     break;
                 size += value.length;
                 if (size > 4 * 1024 * 1024)
-                    throw Error('Resposta ChatGPT acima do limite.');
+                    throw Error(rwText("ChatGPT response exceeds limit."));
                 buffer += decoder.decode(value, { stream: true });
                 let end;
                 while ((end = buffer.indexOf('\n')) >= 0) {
@@ -315,16 +316,16 @@ class ChatGPTAccount {
             throw e;
         }
         if (!completed)
-            throw Error('A resposta ChatGPT foi interrompida antes da confirmação.');
+            throw Error(rwText("ChatGPT response interrupted before confirmation."));
         const output=terminal?.output?.length?terminal.output:[...streamedItems.values()];
         const final = output.flatMap((i) => i.content ?? []).filter((c) => c.type === 'output_text').map((c) => c.text).join('');
         if (final)
             text = final;
         if (!text.trim())
-            throw Error('O ChatGPT retornou uma resposta vazia.');
+            throw Error(rwText("ChatGPT returned an empty response."));
         const after = this.saved().config;
         if (after.profile?.id !== before.profile?.id || after.settings_version !== before.settings_version)
-            throw Error('A configuração ChatGPT mudou durante a geração. A resposta não será enviada.');
+            throw Error(rwText("ChatGPT settings changed. Response withheld."));
         const researchOutput=[...output,...streamedItems.values()];
         const cited = researchOutput.flatMap((i) => i.content ?? []).flatMap((c) => c.annotations ?? []).filter((a) => a.type === 'url_citation').map((a) => ({ url: a.url, title: a.title }));
         const searched=researchOutput.filter(i=>i.type==='web_search_call'&&i.status!=='failed').flatMap(i=>[...(i.action?.sources??[]),...(['open_page','find_in_page'].includes(i.action?.type)&&typeof i.action?.url==='string'?[{url:i.action.url}]:[])]).filter(s=>typeof s.url==='string').map(s=>({url:s.url,title:s.title||''}));
@@ -333,53 +334,53 @@ class ChatGPTAccount {
     }
     async selectModel(model, confirmation) {
         if (confirmation !== 'USE_CHATGPT_ACCOUNT')
-            throw Error('Confirme o uso desta conexão nas regras ChatGPT do RealWave.');
+            throw Error(rwText("Confirm connection use in RealWave’s ChatGPT settings."));
         if (!(await this.models(true)).some(m => m.id === model))
-            throw Error('Escolha um modelo disponível para sua conta ChatGPT.');
+            throw Error(rwText("Choose an available ChatGPT model."));
         const before = this.saved().config;
-        const test = await this.stream(model, 'Faça apenas o teste de conexão solicitado, sem usar ferramentas.', 'Responda exatamente: REALWAVE_CONEXAO_OK');
+        const test = await this.stream(model, "Run only the requested connection test without tools.", "Respond exactly with REALWAVE_CONEXAO_OK");
         if (test.text.trim() !== 'REALWAVE_CONEXAO_OK')
-            throw Error('O teste de conexão não retornou a confirmação esperada.');
+            throw Error(rwText("Connection test returned an unexpected response."));
         const c = this.saved().config;
         if (c.profile?.id !== before.profile?.id || c.settings_version !== before.settings_version)
-            throw Error('A conexão mudou durante o teste. Selecione o modelo novamente.');
+            throw Error(rwText("Connection changed during testing. Select the model again."));
         this.persist({ ...c, model, execution: 'account', activated_at: c.execution === 'account' && c.activated_at ? c.activated_at : this.now(), settings_version: c.settings_version + 1, error: undefined });
         return { ...this.status(), tested: true };
     }
     async generate(instructions, input, options = {}) {
         const c = this.saved()?.config;
         if (!this.status().configured || !c?.model)
-            throw Error('Conecte sua conta ChatGPT e escolha o modelo no RealWave.');
+            throw Error(rwText("Connect ChatGPT and choose a model in RealWave."));
         if (!(await this.models()).some(m => m.id === c.model))
-            throw Error('O modelo escolhido não está mais disponível. Escolha outro no RealWave.');
+            throw Error(rwText("Selected model unavailable. Choose another in RealWave."));
         return this.stream(c.model, instructions, input, c.webSearch === true && options.webSearch !== false, options.domains || []);
     }
     async configure(accountId, options) {
         const saved = this.saved();
         if (!saved?.config.profile || saved.config.musicAccountId !== accountId)
-            throw Error('Conecte o ChatGPT para esta biblioteca.');
+            throw Error(rwText("Connect ChatGPT for this library."));
         const patch = {};
         if (options.dailyLimit !== undefined) {
             if (!Number.isInteger(options.dailyLimit) || options.dailyLimit < 1 || options.dailyLimit > 12)
-                throw Error('Escolha entre 1 e 12 consultas diárias.');
+                throw Error(rwText("Choose 1–12 requests per day."));
             patch.dailyLimit = options.dailyLimit;
         }
         for (const k of ['enabled', 'webSearch'])
             if (options[k] !== undefined) {
                 if (typeof options[k] !== 'boolean')
-                    throw Error('Configuração inválida.');
+                    throw Error(rwText("Invalid configuration."));
                 patch[k] = options[k];
             }
         if (options.model !== undefined || options.enabled === true && !saved.config.model) {
             const items = await this.models();
             const selected = options.model || economyModel(items);
             if (!items.some(m => m.id === selected))
-                throw Error('Escolha um modelo disponível na sua conta.');
+                throw Error(rwText("Choose a model available to your account."));
             patch.model = selected;
         }
         const current = this.saved().config;
         if (current.profile?.id !== saved.config.profile.id)
-            throw Error('A conexão mudou. Tente novamente.');
+            throw Error(rwText("Connection changed. Try again."));
         this.persist({ ...current, ...patch, error: undefined, settings_version: current.settings_version + 1 });
         return this.status();
     }

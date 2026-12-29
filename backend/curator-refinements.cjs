@@ -1,4 +1,6 @@
 'use strict';
+const rwText=require('../lib/language.cjs');
+
 const {randomUUID}=require('node:crypto'),{parse,json}=require('./database.cjs');
 const VERSION='playlist-intent-verified-2';
 function migrate(db){db.db.exec(`
@@ -11,7 +13,7 @@ function owned(db,account,pid){return db.get('SELECT * FROM playlists WHERE acco
 function brief(db,account,pid){return db.get('SELECT * FROM playlist_briefs WHERE account_id=? AND playlist_id=? ORDER BY seq DESC LIMIT 1',account,pid)||null;}
 function briefs(db,account){return db.all('SELECT b.* FROM playlist_briefs b WHERE b.account_id=? AND b.seq=(SELECT MAX(seq) FROM playlist_briefs WHERE account_id=b.account_id AND playlist_id=b.playlist_id) AND EXISTS(SELECT 1 FROM playlists p WHERE p.account_id=b.account_id AND p.owner_id=b.account_id AND (p.spotify_id=b.playlist_id OR p.id=b.playlist_id))',account);}
 function saveBrief(db,account,pid,description,now=Date.now()){
- const p=owned(db,account,pid);if(!p)throw Error('A descrição é exclusiva das playlists criadas por você.');if(typeof description!=='string'||description.length>3000)throw Error('Escreva uma descrição de até 3.000 caracteres.');const id=p.spotify_id||p.id,value=description.trim(),old=brief(db,account,id);if(old?.description===value)return old;
+ const p=owned(db,account,pid);if(!p)throw Error(rwText("Only playlists you created support instructions."));if(typeof description!=='string'||description.length>3000)throw Error(rwText("Enter up to 3,000 characters."));const id=p.spotify_id||p.id,value=description.trim(),old=brief(db,account,id);if(old?.description===value)return old;
  db.run('INSERT INTO playlist_briefs(id,account_id,playlist_id,description,at) VALUES(?,?,?,?,?)',randomUUID(),account,id,value,now);return brief(db,account,id);
 }
 function approved(items,review,limit=3){
@@ -77,7 +79,7 @@ function compose(db,account,feed){
  return out;
 }
 function playlistPending(db,account,pid){const row=db.get("SELECT e.status FROM curator_tasks t JOIN curator_events e ON e.seq=(SELECT MAX(seq) FROM curator_events WHERE task_id=t.id) WHERE t.account_id=? AND t.kind='playlist' AND t.entity_id=? ORDER BY t.rowid DESC LIMIT 1",account,pid);return !!row&&['queued','running','retry'].includes(row.status);}
-function queuePlaylist(curator,account,pid,cycle){const db=curator.db,b=brief(db,account,pid),original=db.get("SELECT r.task_id,r.payload FROM curator_results r JOIN curator_tasks t ON t.id=r.task_id WHERE r.account_id=? AND r.kind='playlist' AND r.entity_id=? AND t.cycle_id=? ORDER BY r.created_at DESC LIMIT 1",account,pid,cycle),review=parse(original?.payload),signature=require('./playlist-intent.cjs').signature(db,account,pid);if((!b?.description||review?.evidenceVersion==='playlist-sources-1')&&review?.signature===signature&&review?.reviewVersion===VERSION&&(review.briefId||'')===(b?.id||''))return original.task_id;const id=curator.queue(account,'playlist',pid,null,20,[VERSION,cycle,b?.id||'',signature,b?.description?'playlist-sources-1':''].join(':'));for(const old of db.all("SELECT t.id FROM curator_tasks t JOIN curator_events e ON e.seq=(SELECT MAX(seq) FROM curator_events WHERE task_id=t.id) WHERE t.account_id=? AND t.kind='playlist' AND t.entity_id=? AND t.cycle_id IS NULL AND t.id<>? AND e.status IN ('queued','retry')",account,pid,id))curator.event(old.id,'cancelled',{reason:'Uma descrição mais recente substituiu esta revisão.'});return id;}
+function queuePlaylist(curator,account,pid,cycle){const db=curator.db,b=brief(db,account,pid),original=db.get("SELECT r.task_id,r.payload FROM curator_results r JOIN curator_tasks t ON t.id=r.task_id WHERE r.account_id=? AND r.kind='playlist' AND r.entity_id=? AND t.cycle_id=? ORDER BY r.created_at DESC LIMIT 1",account,pid,cycle),review=parse(original?.payload),signature=require('./playlist-intent.cjs').signature(db,account,pid);if((!b?.description||review?.evidenceVersion==='playlist-sources-1')&&review?.signature===signature&&review?.reviewVersion===VERSION&&(review.briefId||'')===(b?.id||''))return original.task_id;const id=curator.queue(account,'playlist',pid,null,20,[VERSION,cycle,b?.id||'',signature,b?.description?'playlist-sources-1':''].join(':'));for(const old of db.all("SELECT t.id FROM curator_tasks t JOIN curator_events e ON e.seq=(SELECT MAX(seq) FROM curator_events WHERE task_id=t.id) WHERE t.account_id=? AND t.kind='playlist' AND t.entity_id=? AND t.cycle_id IS NULL AND t.id<>? AND e.status IN ('queued','retry')",account,pid,id))curator.event(old.id,'cancelled',{reason:rwText("Newer instructions superseded this review.")});return id;}
 function ensure(curator,account){const p=root(curator.db,account);if(!p||!curator.enabled(account))return;
  // Playlist repairs are separate from regional Radar research.
  for(const p2 of curator.db.all('SELECT id,spotify_id FROM playlists WHERE account_id=? AND owner_id=?',account,account))queuePlaylist(curator,account,p2.spotify_id||p2.id,p.cycle_id);
