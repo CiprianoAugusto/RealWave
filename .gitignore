@@ -1,0 +1,23 @@
+# Distribuição e dependências
+dist/
+node_modules/
+.DS_Store
+__pycache__/
+*.log
+
+# Instalações, arquivos de trabalho e dados locais
+spicetify/backups/
+spicetify/build/
+spicetify/runtime/
+spicetify/staging/
+spicetify/reference/
+.agents/
+.env*
+*.sqlite*
+*.db
+connection.json
+oauth-*.json
+library-*.json
+realwave-backup-*.json
+private-chatgpt/
+Data/
