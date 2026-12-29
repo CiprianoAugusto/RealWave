@@ -1,0 +1,478 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),path=require('node:path');
+const {Database}=require('../backend/database.cjs'),lib=require('../backend/library.cjs');
+const {Worker}=require('../backend/worker.cjs'),{Providers}=require('../backend/providers.cjs');
+const {Curator}=require('../backend/curator-v11.cjs'),{GraphService}=require('../backend/graph-service.cjs');
+const {Service}=require('../lib/service.cjs'),{createBridge}=require('../spicetify/src/native.cjs');
+const {rotate,rotation,DAY}=require('../backend/recommend.cjs');
+const {remember,following}=require('../backend/curation.cjs');
+const Client=require('node:vm').runInNewContext(require('node:fs').readFileSync(path.join(__dirname,'../spicetify/src/data-client.js'),'utf8')+'\nRealWaveDataClient',{Date,RealWaveViewCache:{append:async()=>{}}});
+const user={id:'a'},artist=n=>({id:String(n).padStart(22,'0'),name:'Artista '+n,followed:true});
+function setup(t){
+ const db=new Database(':memory:');t.after(()=>db.close());
+ for(const id of ['a','b'])db.finishSync(db.startSync({user:{id},artists:[artist(1)]}).syncId);
+ return db;
+}
+test('seguidos, remoção do vínculo, nova adesão e contas independentes',t=>{
+ const db=setup(t),sync=artists=>lib.reconcile(db,{accountId:'a',artists,total:artists.length});
+ const original=db.overlayRevision('a');
+ assert.equal(sync([artist(2)]).changed,2);assert.notEqual(db.overlayRevision('a'),original);
+ assert.equal(sync([artist(2)]).changed,0);
+ assert.deepEqual(db.followedArtists('a').map(a=>a.name),[artist(2).name]);
+ assert.equal(db.overlay('a')[artist(1).id].followed,false);
+ assert.equal(db.overlay('b')[artist(1).id].followed,true);
+ assert.throws(()=>sync([artist(2),artist(2)]));
+ following(db,'a',artist(1),true);
+ assert.equal(db.stats('a').followed,2);
+ assert.equal(db.get('SELECT count(*) n FROM followed_events').n,3);
+});
+test('a importação em curso mantém a versão concluída e pode ser retomada',t=>{
+ const db=setup(t),snapshot={user,artists:[artist(3)],tracks:[],playlists:[{id:'p',name:'Lista'}]};
+ const before=db.activeSync('a').id,session=lib.plan(db,snapshot);
+ assert.equal(db.activeSync('a').id,before);
+ assert.equal(lib.plan(db,snapshot).syncId,session.syncId);
+ assert.throws(()=>lib.finish(db,session.syncId));
+ db.importPlaylist(session.syncId,snapshot.playlists[0],[]);
+ lib.finish(db,session.syncId);
+ assert.equal(db.activeSync('a').id,session.syncId);
+ assert.equal(db.followedArtists('a')[0].name,artist(3).name);
+});
+test('leitura nativa usa o tamanho recebido e não aplica páginas incompletas ou de outra conta',async t=>{
+ let partial=false,account='a';
+ const calls=[],sp={Platform:{UserAPI:{getUser:()=>({id:account})},LibraryAPI:{
+   getContentsPrimaryFilterId:()=>2,getContents:({offset})=>{
+     calls.push(offset);return {offset,totalItemCount:3,items:(offset?(partial?[]:[4]):[2,3]).map(n=>({...artist(n),uri:'spotify:artist:'+artist(n).id}))};
+   }
+ }}};
+ const bridge=createBridge(sp,{Service,seed:{user,artists:{[artist(1).id]:artist(1)}}});t.after(()=>bridge.destroy());
+ const check=()=>bridge.call('readFollowed',{accountId:'a'});partial=true;assert.equal((await check()).ok,false);
+ assert.equal(bridge.service.d.artists[artist(1).id].followed,true);
+ partial=false;assert.equal((await check()).value.total,3);assert.deepEqual(calls,[0,2,0,2]);
+ account='b';assert.equal((await check()).ok,false);
+ assert.equal(bridge.service.d.artists[artist(1).id].followed,false);
+});
+test('o cliente repete a verificação, respeita a pausa e agrupa chamadas simultâneas',async()=>{
+ let reads=0,scans=0;
+ const client=new Client({}, {call:async()=>{reads++;return {ok:true,value:{}};}});
+ Object.assign(client,{accountId:'a',status:{online:true,settings:{}},libraryStatus:{checkedAt:Date.now()},request:async()=>({}),sync:async()=>{scans++;}});
+ await Promise.all([client.checkLibrary(),client.checkLibrary()]);assert.equal(reads,1);
+ client.lastFollowCheck-=601000;await client.checkLibrary();assert.equal(reads,2);
+ client.libraryStatus.checkedAt-=7*3600000;client.status.settings.activityPaused=true;
+ await client.checkLibrary();assert.equal(scans,0);
+ client.status.settings.activityPaused=false;await client.checkLibrary();assert.equal(scans,1);
+});
+test('renovação local imediata, edição estável e revisão atrasada não bloqueiam o próximo ciclo',t=>{
+ const db=setup(t);let now=Date.now(),configured=false;
+ const curator=new Curator(db,{status:()=>({configured,musicAccountId:'a',webSearch:false})},{now:()=>now,settings:()=>({cadenceDays:3})});
+ curator.stop();
+ const first=curator.feed('a');assert.equal(curator.feed('a').id,first.id);
+ now+=1000;const manual=curator.feed('a',{force:true});assert.notEqual(first.id,manual.id);
+ configured=true;now+=1000;const interim=curator.feed('a',{force:true});
+ assert.ok(interim.curationPending);assert.notEqual(interim.id,manual.id);
+ assert.equal(curator.feed('a').id,interim.id);
+ const cycle=curator.activeCycle('a').id;
+ now+=4*DAY;const next=curator.feed('a');assert.notEqual(next.id,interim.id);
+ assert.equal(db.get('select count(*) n from curator_cycle_events where cycle_id=?',cycle).n,1);
+ for(const t of db.all('SELECT id FROM curator_tasks WHERE cycle_id=?',curator.activeCycle('a').id))curator.event(t.id,'complete');
+ curator.publishReady('a');const published=curator.feed('a');assert.equal(published.id,curator.publicationId('a'));
+ configured=false;now+=4*DAY;assert.notEqual(curator.feed('a').id,published.id);
+});
+test('rotação favorece novidades sem excluir candidatos quando há poucos',t=>{
+ const db=setup(t),items=Array.from({length:40},(_,i)=>({...artist(i),spotify_id:artist(i).id})),now=Date.now();
+ remember(db,'a','first','weeklyMix',items.slice(0,12),'artist',now-1000);
+ const result=rotate(items,rotation(db,'a',now));
+ assert.equal(result.length,40);assert.deepEqual(result.slice(0,12),items.slice(12,24));
+ assert.deepEqual(rotate(items,rotation(db,'b',now)),items);
+});
+test('o mapa compartilha uma consulta e invalida o cache quando há mudanças',async t=>{
+ const db=setup(t);let calls=0;
+ const graph=new GraphService(db,{compute:async()=>({nodes:[],count:++calls})});
+ const a=graph.request('a');assert.equal(a.jobId,graph.request('a').jobId);
+ await graph.tick();assert.equal(graph.status('a',a.jobId).status,'complete');
+ assert.ok(graph.request('a').cached);assert.throws(()=>graph.status('b',a.jobId));
+ following(db,'a',artist(2),true);assert.ok(graph.request('a').pending);
+ await graph.tick();assert.equal(calls,2);
+});
+test('junta trabalhos idênticos e preserva as linhas e prioridades',t=>{
+ const db=setup(t),w=new Worker(db,{settings:()=>({})});
+ for(const n of [1,2,3])db.run("INSERT INTO jobs(id,dedupe_key,source,kind,entity_id,payload,status,priority,run_after,created_at) VALUES(?,?,'listenbrainz','artist','a','{}','pending',?,0,0)",String(n),String(n),n);
+ w.consolidate();db.enqueue('listenbrainz','artist','a',{},0);
+ assert.equal(db.get('SELECT count(*) n FROM jobs').n,3);
+ assert.equal(db.get("SELECT count(*) n FROM jobs WHERE status='pending'").n,1);
+ assert.equal(db.get("SELECT priority FROM jobs WHERE status='pending'").priority,0);
+});
+test('fonte indisponível suspende só a própria fila e conserva tentativas',async t=>{
+ const db=setup(t),now=Date.now(),p=new Providers(db,{now:()=>now,fetcher:async()=>({ok:false,status:403})});
+ db.enqueue('musicbrainz','genre','jazz');
+ await new Worker(db,p,{now:()=>now}).run(db.get("SELECT * FROM jobs WHERE source='musicbrainz'"));
+ const job=db.get("SELECT * FROM jobs WHERE source='musicbrainz'");
+ assert.equal(job.status,'retry');assert.equal(job.attempts,0);assert.equal(job.run_after,now+DAY);
+ assert.equal(db.get("SELECT pause_until FROM provider_state WHERE source='musicbrainz'").pause_until,now+DAY);
+});
+test('aposenta fontes desativadas preservando os registros e sem consultas',t=>{
+ const db=setup(t);db.enqueue('old','artist','a');
+ new Worker(db,{}).consolidate();
+ assert.equal(db.get('SELECT status FROM jobs').status,'retired');
+});
+test('ListenBrainz confere os identificadores de audiência e semelhança',async t=>{
+ const db=setup(t),mbid='b7ffd2af-418f-4be2-bdd1-22f8b48613da',other='a74b1b7f-71a5-4011-9441-d0b5e4122711';
+ const a=db.ensureArtist({...artist(1),mbid}),p=new Providers(db,{fetcher:async(url,opt)=>{
+   assert.equal(opt.method,'POST');assert.match(opt.body,new RegExp(mbid));assert.ok(!opt.headers.Authorization);
+   return {ok:true,json:async()=>url.host.startsWith('labs.')?[
+    {reference_mbid:other,artist_mbid:mbid,name:'Incorreto',score:8},
+    {reference_mbid:mbid,artist_mbid:other,name:'Destino',score:6}
+   ]:[{artist_mbid:other,total_user_count:3},{artist_mbid:mbid,total_user_count:122,total_listen_count:456}]};
+ }});
+ await p.audience(a);await p.similar(a);
+ assert.equal(db.get('SELECT listeners FROM artists WHERE id=?',a.id).listeners,122);
+ assert.equal(db.get('SELECT count(*) n FROM similarities').n,1);
+ assert.equal(db.get('SELECT target_id FROM similarities').target_id,'musicbrainz:'+other);
+});
+test('duas renovações em paralelo calculam e salvam uma única seleção',async t=>{
+ const db=setup(t);let calls=0;
+ const curator=new Curator(db,{status:()=>({configured:true,musicAccountId:'a'})},{
+   settings:()=>({cadenceDays:3}),
+   prepareRun:async(account,opts)=>{
+     calls++;
+     return require('../backend/recommend.cjs').generate(db,account,{...opts,force:true,persist:false});
+   }
+ });
+ const [one,two]=await Promise.all([curator.prepare('a',true),curator.prepare('a',true)]);
+ assert.equal(one.id,two.id);assert.equal(calls,1);
+ const f=curator.feed('a',{force:true,prepared:one});curator.stop();
+ assert.equal(f.id,one.id);assert.ok(f.curationPending);
+ assert.equal(db.get('SELECT COUNT(*) n FROM recommendation_runs').n,1);
+ assert.equal(db.get('SELECT COUNT(*) n FROM curator_cycles').n,1);
+});
+test('resposta antiga não substitui uma renovação manual mais nova',async()=>{
+ const client=new Client({},{});client.accountId='a';
+ let finish;
+ client.request=async path=>path.endsWith('/refresh')?{id:'nova'}:new Promise(resolve=>{finish=resolve;});
+ const earlier=client.discover();await client.discover(true);
+ finish({id:'anterior'});await earlier;
+ assert.equal(client.feed.id,'nova');
+});
+test('o histórico preserva origens e não repete um item após edição ou mudança de página',t=>{
+ const db=setup(t),now=Date.now(),history=require('../backend/curation.cjs').history;
+ for(const batch of ['ed1','ed1:patch'])remember(db,'a',batch,'weeklyMix',[artist(1),artist(2)],'artist',now);
+ remember(db,'a','ed1','newArtists',[artist(1)],'artist',now);
+ const page=history(db,'a',{limit:2});
+ assert.equal(page.total,3);
+ remember(db,'a','ed2','weeklyMix',[artist(3)],'artist',now+1);
+ const next=history(db,'a',{through:page.through,offset:2});
+ assert.equal(next.items.length,1);
+ assert.ok(!page.items.some(a=>a.id===next.items[0].id));
+ assert.equal(history(db,'a').total,4);
+ assert.equal(db.get('select count(*) n from recommendation_exposures').n,6);
+});
+test('a biblioteca recompõe os lotes e reutiliza o conteúdo sem alterações',async()=>{
+ const store=require('node:vm').runInNewContext(require('node:fs').readFileSync(path.join(__dirname,'../spicetify/src/storage.js'),'utf8')+'\nRealWaveStorage',{crypto,TextEncoder});
+ const sample={data:{artists:{},tracks:{},playlists:[],user},cache:[{key:'uma entrada',value:42}]};
+ for(let i=0;i<600;i++)sample.data.artists[i]=artist(i);
+ const parts=await store.blocks(sample);
+ assert.deepEqual(structuredClone(store.restore(parts)),sample);
+ sample.data.artists[100]=artist(900);
+ const other=await store.blocks(sample);
+ assert.equal(other.filter((p,i)=>p.id!==parts[i].id).length,1);
+ assert.deepEqual(structuredClone(store.restore(other)),sample);
+});
+test('um perfil antigo não altera os vínculos do Spotify na abertura da skin',()=>{
+ const one=artist(1),two={...artist(2),followed:false};
+ const restored={data:{user,artists:{[one.id]:one,[two.id]:two}},cache:[one,two].map(a=>({key:'GET /artists/'+a.id,value:{...a,images:[],followed:!a.followed},at:1,expires:2}))};
+ const bridge=createBridge({Platform:{}},{Service,restored});
+ assert.equal(bridge.service.d.artists[one.id].followed,true);
+ assert.equal(bridge.service.d.artists[two.id].followed,false);
+ bridge.destroy();
+});
+
+const nav=require('../lib/genre-navigation.cjs'),plan=require('../lib/listening-plan.cjs'),week=require('../backend/weekly-listening.cjs'),list=require('../backend/listening-library.cjs');
+test('períodos locais cruzam mês, ano e início da semana',t=>{
+ const db=setup(t),heard=require('../backend/insights.cjs').heard,now=+new Date(2026,0,3,11);
+ for(const [i,d] of [3,1,-3,-4].entries())db.history({accountId:'a',trackId:'t'+i,artists:[artist(1)],startedAt:+new Date(2026,0,d,9),listenedMs:60000});
+ assert.equal(heard(db,'a','today',now).minutes,1);
+ assert.equal(heard(db,'a','week',now).minutes,3);
+ assert.equal(heard(db,'a','month',now).minutes,2);
+});
+const prefs=require('../backend/preferences.cjs');
+const styles=['metalcore','nu metal','alternative metal','hardcore','jazz fusion','post hardcore','indie folk','rapcore','vocal jazz','conscious hip hop','heavy metal','progressive metal','neo soul','death metal','grindcore','alternative rock','deathcore','underground hip hop','j rock','electropop','indie pop'];
+function tagArtist(db,n,tags){
+ const a=db.ensureArtist(artist(n));
+ db.run('INSERT INTO artist_overrides VALUES(?,?,?,?,?)','tag'+n,'a',a.id,JSON.stringify(tags),Date.now());
+ return a.id;
+}
+function heardStyles(db,n=5){
+ const now=Date.now();
+ for(let i=0;i<n;i++){
+   tagArtist(db,i+2,[styles[i]]);
+   db.history({accountId:'a',trackId:'track'+i,artists:[artist(i+2)],startedAt:now-3600000,listenedMs:300000-10000*i});
+ }
+ return prefs.view(db,'a');
+}
+test('escuta real, sem preencher lacunas com seguidos, estilos genéricos ou tags de outra conta',t=>{
+ const db=setup(t);
+ tagArtist(db,1,['synthpop','pop']);
+ assert.deepEqual(prefs.view(db,'a').mixOptions,[]);
+ assert.deepEqual(heardStyles(db,4).mixRows,[]);
+ for(const [n,days,ms,tags] of [[51,95,600000,['samba']],[52,1,29000,['blues']],[53,2,600000,['pop','rock','instrumental']]]){
+   tagArtist(db,n,tags);
+   db.history({accountId:'a',trackId:'ignored'+n,artists:[artist(n)],startedAt:Date.now()-days*DAY,listenedMs:ms});
+ }
+ assert.deepEqual(prefs.view(db,'a').mixOptions,styles.slice(0,4));
+ assert.deepEqual(prefs.view(db,'b').mixOptions,[]);
+});
+test('tempo por artista e colaboração, recência, limite por faixa e migração das famílias antigas',t=>{
+ const db=setup(t),now=Date.now();
+ tagArtist(db,10,['metal','metal alternativo']);tagArtist(db,11,['jazz fusion']);
+ db.run('INSERT INTO taste_preferences VALUES(?,?,?,?)','old','a',JSON.stringify({genres:['synthpop'],mix:['Pop','Jazz','Metal','Rock','Folk'].map(name=>({name,percent:20}))}),now);
+ assert.equal(prefs.read(db,'a').mix,undefined);
+ for(let i=0;i<3;i++)db.history({accountId:'a',trackId:'loop',artists:[artist(10),artist(11)],startedAt:now-3600000,listenedMs:600000});
+ db.history({accountId:'a',trackId:'old',artists:[artist(10)],startedAt:now-89*DAY,listenedMs:500000});
+ db.history({accountId:'a',trackId:'recent',artists:[artist(11)],startedAt:now-2*DAY,listenedMs:200000});
+ const state=prefs.view(db,'a');
+ assert.deepEqual(state.mixOptions,['jazz fusion','alternative metal']);
+ assert.deepEqual(state.listeningMinutes,{'alternative metal':13,'jazz fusion':8});
+ assert.equal(db.get('SELECT COUNT(*) n FROM taste_preferences').n,1);
+});
+test('cinco subgêneros distintos, redistribuição proporcional e arredondamento exato',()=>{
+ const rows=nav.mixFor(styles.map(g=>[g,1]));
+ assert.deepEqual(rows.map(r=>r.name),styles.slice(0,5));
+ assert.deepEqual(nav.adjustMix(rows,1,40).map(r=>r.percent),[15,40,15,15,15]);
+ assert.deepEqual(nav.adjustMix(nav.adjustMix(rows,1,100),1,40).map(r=>r.percent),[15,40,15,15,15]);
+ let draft=rows;
+ for(let n=0;n<=100;n++){draft=nav.adjustMix(draft,n%5,n);assert.ok(nav.validMix(draft));assert.equal(draft[n%5].percent,n);}
+});
+test('distribuição salva permanece junto das referências e orienta os resultados',t=>{
+ const db=setup(t),mix=nav.adjustMix(heardStyles(db).mixRows,2,40);
+ assert.throws(()=>prefs.saveMix(db,'a',mix.slice(1),0));
+ assert.throws(()=>prefs.saveMix(db,'a',[{name:'samba',percent:15},...mix.slice(1)],0));
+ const saved=prefs.saveMix(db,'a',mix,0);prefs.save(db,'a',{revision:saved.revision,referenceArtistIds:[artist(1).id]});
+ assert.deepEqual(prefs.read(db,'a').mix,mix);assert.equal(prefs.read(db,'b').mix,undefined);
+ const pool=mix.flatMap(r=>Array.from({length:30},(_,i)=>({genres:[r.name],i}))),out=nav.distribute(pool,mix,20);
+ assert.deepEqual(mix.map(r=>out.filter(a=>a.genres[0]===r.name).length),[3,3,8,3,3]);
+ assert.equal(nav.distribute(pool,nav.adjustMix(mix,2,100),20).filter(a=>a.genres[0]!=='alternative metal').length,0);
+ assert.equal(nav.distribute(pool.slice(0,2),mix,20).length,2);
+});
+test('perfil independe da validade da edição e somente atualização manual cria uma nova tarefa',t=>{
+ const db=setup(t),c=new Curator(db,{status:()=>({configured:true,musicAccountId:'a'})},{settings:()=>({})});c.stop();
+ const id=c.queue('a','profile','','old',0);c.event(id,'complete');
+ db.run('INSERT INTO curator_results VALUES(?,?,?,?,?,?)',id,'a','profile','',1,JSON.stringify({profile:'Texto salvo'}));
+ db.run('INSERT INTO curator_cycle_events(cycle_id,at,reason) VALUES(?,?,?)','old',2,'expirou');
+ assert.equal(c.profileTask('a'),null);assert.equal(c.status('a').profile.profile,'Texto salvo');
+ const next=c.profileTask('a',true);assert.notEqual(next,id);assert.equal(c.profileTask('a',true),next);
+ assert.equal(c.status('a').profile.profile,'Texto salvo');assert.equal(c.status('b').profile,null);
+});
+test('classificação de álbuns com nomes ambíguos, idiomas e metadados',()=>{
+ for(const name of ['Live','Live at the Apollo','Live in Rio','Live 1998','Concerto (Ao Vivo)','En Vivo','En directo','MTV Unplugged','In Concert','X - Live','Dal vivo'])assert.equal(plan.isLive({name}),true,name);
+ for(const name of ['Live Forever','Live and Let Die','Long Live Rock','Olive','Alive'])assert.equal(plan.isLive({name}),false,name);
+ assert.ok(plan.isLive({name:'Sol',secondary_types:'["Live"]'}));
+});
+test('filtrar meta existente mantém o catálogo e o progresso, sem concluir toda a discografia',t=>{
+ const db=setup(t),album=n=>({...artist(n),release_date:'2020',name:n===1?'Estúdio':'Show (Ao Vivo)',total_tracks:1,tracks:[{...artist(n+10),duration_ms:60000}]});
+ lib.preferences(db,'a',{showLiveAlbums:true});lib.preferences(db,'a',{heardPeriod:'month'});
+ const {id}=list.saveTarget(db,{accountId:'a',kind:'discography',entity:artist(1),albums:[album(1),album(2)]});
+ assert.equal(list.detail(db,'a',id).albums,2);
+ lib.preferences(db,'a',{showLiveAlbums:false});
+ db.history({accountId:'a',trackId:artist(11).id,artists:[artist(1)],startedAt:Date.now(),listenedMs:60000});
+ const target=list.detail(db,'a',id);assert.equal(target.albums,1);assert.equal(target.complete,true);
+ assert.equal(list.library(db,'a').items.length,0);assert.equal(lib.preferences(db,'a').heardPeriod,'month');
+ lib.preferences(db,'a',{showLiveAlbums:true});
+ const restored=list.library(db,'a').items[0].target;assert.equal(restored.total,2);assert.equal(restored.current,1);
+});
+test('novo catálogo pode incluir ao vivo mais tarde sem perder a semana original',t=>{
+ const db=setup(t),albums=[1,2].map(n=>({...artist(n),release_date:'2021',name:n===1?'Estúdio':'Show (Ao Vivo)',total_tracks:1,tracks:[{...artist(n+10),duration_ms:60000}]}));
+ const body={accountId:'a',kind:'discography',entity:artist(1),albums};
+ const old=list.saveTarget(db,body),first=list.detail(db,'a',old.id);assert.equal(first.albums,1);
+ lib.preferences(db,'a',{showLiveAlbums:true});assert.ok(list.detail(db,'a',old.id).needsCatalog);
+ const next=list.saveTarget(db,{...body,itemId:old.itemId});
+ assert.equal(list.detail(db,'a',next.id).albums,2);assert.equal(list.detail(db,'a',next.id).weekStart,first.weekStart);
+ assert.equal(week.detail(db,'a',old.id).albums,1);
+});
+
+test('o mix repõe nomes já reservados às seções mais restritas',()=>{
+ const pool=Array.from({length:40},(_,i)=>({...artist(i+1),followed:false,spotify_id:artist(i+1).id,genres:['rock']}));
+ const sections=require('../backend/recommend.cjs').chooseSections({newArtists:pool.slice(0,12),outsideMainstream:pool.slice(0,24),weeklyMix:pool},null);
+ const ids=Object.values(sections).flat().map(a=>a.spotify_id);
+ assert.equal(ids.length,36);assert.equal(new Set(ids).size,36);
+});
+test('o serviço salva a distribuição, renova a seleção e recusa revisões antigas',async t=>{
+ const db=setup(t),token='local-test',server=require('../backend/server.cjs').createServer({db,connection:{token},settings:()=>({cadenceDays:3})});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>server.close());
+ const req=(path,data)=>new Promise((resolve,reject)=>{
+   const r=require('node:http').request({hostname:'127.0.0.1',port:server.address().port,path:'/v1/'+path+'?accountId=a',method:data?'POST':'GET',headers:{'X-RealWave-Token':token,'Content-Type':'application/json'}},res=>{
+     let s='';res.on('data',chunk=>s+=chunk);res.on('end',()=>resolve({code:res.statusCode,value:JSON.parse(s)}));
+   });r.on('error',reject);r.end(data?JSON.stringify({accountId:'a',...data}):undefined);
+ });
+ heardStyles(db,styles.length);
+ const state=(await req('taste')).value;
+ assert.deepEqual(state.mixOptions,styles.slice(0,20));
+ const body={mix:nav.replaceGenre(nav.adjustMix(state.mixRows,2,40),1,'vocal jazz',state.mixOptions),revision:state.revision};
+ const response=await req('taste/mix',body);assert.equal(response.code,200,response.value.error);
+ assert.deepEqual((await req('taste')).value.mixRows,body.mix);
+ assert.equal((await req('taste/mix',body)).code,400);
+ assert.deepEqual(JSON.parse(db.get('SELECT payload FROM recommendation_runs').payload).mixSettings,body.mix);
+ const revision=(await req('taste')).value.revision;
+ const refs=Array.from({length:6},(_,i)=>artist(100+i));
+ assert.equal((await req('taste',{revision,references:refs})).code,400);
+ assert.equal(db.artist(refs[0].id),null);
+ assert.equal((await req('taste',{revision,references:[refs[0],refs[0]]})).code,400);
+ const saved=await req('taste',{revision,references:refs.slice(0,5)});
+ assert.equal(saved.code,200,saved.value.error);assert.equal(saved.value.references.length,5);
+ assert.deepEqual(saved.value.mix,body.mix);
+ assert.equal((await req('taste',{revision,references:[]})).code,400);
+ const a=artist(1),track={id:artist(99).id,name:'Faixa de teste'};
+ assert.equal((await req('observe',{artist:{...a,_nativeVerified:true},topTracks:[track]})).code,200);
+ assert.equal(db.get('SELECT popularity_rank FROM tracks WHERE spotify_id=?',track.id).popularity_rank,1);
+});
+
+test('um pedido de pausa curto não deixa a mesma tarefa monopolizar a fila',async t=>{
+ const db=setup(t);let now=Date.now();
+ const provider=new Providers(db,{now:()=>now,fetcher:async()=>({status:503,headers:{get:()=> '1'}})});
+ const worker=new Worker(db,provider,{now:()=>now});
+ db.enqueue('musicbrainz','genre','rock',{},1);db.enqueue('musicbrainz','genre','jazz',{},2);
+ await worker.run(db.get("SELECT * FROM jobs WHERE entity_id='rock'"));
+ const pause=db.get("SELECT pause_until FROM provider_state WHERE source='musicbrainz'").pause_until;
+ assert.ok(pause>=now+2000);
+ const failed=db.get("SELECT * FROM jobs WHERE entity_id='rock'");
+ assert.equal(failed.attempts,0);assert.ok(failed.run_after>pause);
+ now=pause+1;let next;
+ worker.run=job=>{next=job.entity_id;};
+ await worker.tick();assert.equal(next,'jazz');
+});
+
+test('a fila entregue ao player contém somente as faixas dos álbuns selecionados',async t=>{
+ let queued=[];
+ const bridge=createBridge({Platform:{PlayerAPI:{play:async ctx=>{queued=ctx.pages.flatMap(p=>p.items.map(i=>i.uri));}}}},{Service,seed:{user}});
+ t.after(()=>bridge.destroy());
+ const albums=[1,2].map(n=>({...artist(n),name:n===1?'Show (Live)':'Estúdio',release_date:'2020',total_tracks:1,tracks:[{...artist(n+10),duration_ms:60000}]}));
+ for(const showLiveAlbums of [false,true]){
+   const result=await bridge.call('playTarget',{targetId:'t',kind:'discography',albums,showLiveAlbums});
+   assert.equal(result.ok,true,result.error);
+   assert.equal(queued.length,showLiveAlbums?2:1);
+   assert.equal(queued.includes('spotify:track:'+artist(11).id),showLiveAlbums);
+ }
+});
+
+test('trocar um gênero mantém o peso, recusa duplicatas e respeita a escolha após novo cálculo',()=>{
+ const weights=[...styles.map(g=>[g,1]),['metal alternativo',1]];
+ const options=nav.mixOptions(weights);
+ assert.equal(options[0],'alternative metal');assert.equal(options.length,20);
+ assert.equal(options.length,new Set(options).size);assert.deepEqual(nav.mixOptions([]),[]);
+ const rows=nav.adjustMix(nav.mixFor(weights),1,5),draft=nav.replaceGenre(rows,1,'vocal jazz',options);
+ assert.equal(draft[1].percent,5);assert.equal(draft[1].name,'vocal jazz');
+ assert.deepEqual(nav.mixFor([['electropop',100]],draft),draft);
+ assert.equal(nav.replaceGenre(draft,1,'alternative metal',options),draft);
+ assert.equal(nav.replaceGenre(draft,1,'Inválido',options),draft);
+ assert.ok(nav.validMix(nav.adjustMix(draft,1,40)));
+});
+test('referência no metal alternativo ocupa seis vagas em dez e preserva os outros quatro estilos',t=>{
+ const db=setup(t),state=heardStyles(db);
+ const ref=tagArtist(db,61,['alternative metal','progressive metal']);
+ const mix=nav.adjustMix(state.mixRows,2,60);
+ const saved=prefs.saveMix(db,'a',mix,0);
+ prefs.save(db,'a',{revision:saved.revision,referenceArtistIds:[ref]});
+ const generic=[],close=[];
+ for(let n=0;n<10;n++){
+   generic.push(tagArtist(db,100+n,['alternative metal']));
+   close.push(tagArtist(db,200+n,['metal alternativo','progressive metal']));
+ }
+ const model=require('../backend/recommend.cjs').buildModel(db,'a');
+ assert.deepEqual(model.reference.references,[{name:'Artista 61',styles:['alternative metal']}]);
+ assert.equal(model.reference.isReference(model.byId.get(ref)),true);
+ const pool=[...generic,...close,...[2,3,5,6].map(n=>db.artist(artist(n).id).id)].map(id=>model.candidate(model.byId.get(id)));
+ const picks=nav.distribute(pool,mix,10);
+ assert.equal(picks.filter(a=>close.includes(a.id)).length,6);
+ assert.equal(picks.filter(a=>generic.includes(a.id)).length,0);
+ assert.equal(new Set(picks.map(a=>a.id)).size,10);
+ assert.equal(picks.filter(a=>a.genres.includes('jazz fusion')).length,1);
+ assert.deepEqual(nav.distribute(pool.map(artist=>({artist})),mix,10).map(a=>a.artist.id),picks.map(a=>a.id));
+ const prior=model.taste;
+ prefs.save(db,'a',{revision:prefs.read(db,'a').revision,referenceArtistIds:[]});
+ assert.deepEqual(require('../backend/recommend.cjs').buildModel(db,'a').taste,prior);
+});
+test('um artista com várias tags não ocupa duas vagas e nomes iguais não se repetem na seleção',()=>{
+ const mix=nav.adjustMix(nav.mixFor(styles.map(s=>[s,1])),2,60);
+ const a={...artist(1),followed:false,spotify_id:artist(1).id,genres:['metalcore','alternative metal']};
+ const b={...a,spotify_id:artist(2).id};
+ assert.deepEqual(nav.distribute([a],mix,10),[a]);
+ assert.equal(require('../backend/recommend.cjs').chooseSections({weeklyMix:[a,b]},mix).weeklyMix.length,1);
+});
+test('playlists independem do ciclo geral e excluem faixas adicionadas e descrições desatualizadas',t=>{
+ const db=setup(t),R=require('../backend/curator-refinements.cjs');
+ const c=new Curator(db,{status:()=>({configured:true,musicAccountId:'a',webSearch:false})},{settings:()=>({})});c.stop();
+ const signature=pid=>require('../backend/playlist-intent.cjs').signature(db,'a',pid);
+ const id=db.track({id:artist(82).id,source:'spotify',name:'Primeira',artist_name:'Um'});
+ const other=db.track({id:artist(83).id,source:'spotify',name:'Segunda',artist_name:'Dois'});
+ for(let i=0;i<14;i++)db.playlistHeader({id:'list'+i,name:'Lista '+i,owner:user},'a');
+ const base=require('../backend/recommend.cjs').generate(db,'a');
+ const local={playlist:{id:'list0'},tracks:[db.get('SELECT * FROM tracks WHERE id=?',other)],signature:signature('list0')};
+ base.playlists=[local];
+ const initial=c.feed('a',{prepared:base});
+ assert.equal(initial.curationPending,true);assert.equal(initial.playlists[0].tracks[0].id,other);
+ const revision=R.playlistRevision(db,'a');
+ const publish=(pid,cycle,extra={})=>{
+   const task=c.queue('a','playlist',pid,cycle);
+   db.run('INSERT INTO curator_inputs VALUES(?,?)',task,JSON.stringify({candidates:[{id,genres:['jazz']}]}));
+   const review={signature:signature(pid),reviewVersion:R.VERSION,picks:[{id},{id:other}],...extra};
+   db.run('INSERT INTO curator_results VALUES(?,?,?,?,?,?)',task,'a','playlist',pid,Date.now(),JSON.stringify(review));
+   c.event(task,'complete');
+ };
+ const cycle=c.activeCycle('a').id;
+ for(let i=0;i<14;i++)publish('list'+i,cycle);
+ assert.notEqual(R.playlistRevision(db,'a'),revision);
+ const pending=c.feed('a');assert.equal(pending.id,initial.id);assert.equal(pending.playlists.length,14);
+ assert.ok(pending.playlists.every(g=>g.reviewed&&g.tracks.length===1&&g.tracks[0].id===id));
+ assert.equal(R.playlistGroups(db,'b').length,0);
+ for(const task of db.all('SELECT id FROM curator_tasks WHERE cycle_id=?',cycle))c.event(task.id,'complete');
+ c.publishReady('a');assert.equal(c.savedFeed('a').playlists.length,14);
+ c.invalidate('a',undefined,base);assert.equal(c.feed('a').playlists.length,14);
+ c.activity('a',{kind:'playlist_add',entityId:artist(82).id,contextId:'list1'});
+ assert.equal(R.playlistGroups(db,'a',[],'list1').length,0);
+ const brief=R.saveBrief(db,'a','list0','Apenas instrumentais');
+ assert.equal(R.playlistGroups(db,'a',[local],'list0').length,0);
+ publish('list0','other',{briefId:brief.id});
+ assert.equal(R.playlistGroups(db,'a',[local],'list0').length,0);
+ publish('list0','verified',{briefId:brief.id,evidenceVersion:'playlist-sources-1',independentlyReviewed:true});
+ assert.equal(R.playlistGroups(db,'a',[],'list0').length,1);
+ db.playlistHeader({id:'list0',name:'Outra ideia',owner:user},'a');
+ assert.equal(R.playlistGroups(db,'a',[],'list0').length,0);
+});
+
+test('primeira execução sem dados identifica a conta e importa faixas aninhadas',async t=>{
+ const id='A'.repeat(22),uri='spotify:track:'+id;
+ let malformed=false,played,imported;
+ const sp={Platform:{
+   UserAPI:{getState:async()=>({currentUser:{username:'nova'}})},
+   LibraryAPI:{getContents:()=>({totalCount:0,items:[]}),getTracks:()=>malformed?{}:
+     {itemsV2:[{track:{uri,name:'Teste',artists:[]}}],totalCount:1}},
+   RootlistAPI:{getContents:()=>({items:[]})},
+   PlayerAPI:{play:ctx=>{played=ctx.uri;}}
+ }};
+ const bridge=createBridge(sp,{Service});t.after(()=>bridge.destroy());
+ const client=new Client({},bridge);
+ client.status={online:true,settings:{}};
+ client.refresh=async()=>{};
+ client.request=async(url,{body})=>{assert.equal(url,'/v1/library/check');imported=body.snapshot;return {complete:true,checkedAt:Date.now()};};
+ await client.checkLibrary();
+ assert.equal(client.accountId,'nova',client.scanProgress);
+ assert.deepEqual(imported.likedIds,[id]);
+ assert.equal((await bridge.call('play',{uris:[uri]})).ok,true);
+ assert.equal(played,uri);
+ malformed=true;
+ assert.equal((await bridge.call('sync')).ok,false);
+ assert.deepEqual(bridge.service.d.likedIds,[id]);
+});
+
+test('seleção do Spicetify por arquitetura e Spotify',()=>{
+ const {toolFor}=require('../installer/start.cjs');
+ assert.equal(toolFor('darwin','x64','1.2.66.447').id,'2.40.11-darwin-amd64');
+ assert.equal(toolFor('darwin','x64','1.3.14.3042').id,'2.46.7-darwin-amd64');
+ assert.equal(toolFor('darwin','arm64','1.3.14.3042').id,'2.46.7-darwin-arm64');
+ assert.equal(toolFor('win32','x64','1.3.14.3042').id,'2.46.7-windows-x64');
+ assert.throws(()=>toolFor('win32','arm64','1.3.14.3042'));
+});
+test('distribuição não usa o perfil local',()=>{
+ const {buildTemplate}=require('../installer/start.cjs'),code=buildTemplate();
+ assert.ok(code.includes('const REALWAVE_DATA_CONNECTION=null;'));
+ assert.deepEqual(JSON.parse(code.match(/const REALWAVE_SEED=(.+);/)[1]),{audit:[],operations:[],localTracks:[],_metadata:[]});
+ assert.ok(!code.includes('/Users/'));
+});

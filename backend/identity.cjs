@@ -1,0 +1,4 @@
+'use strict';
+const nativeId=value=>typeof value==='string'&&/^[A-Za-z0-9]{22}$/.test(value)?value:null;
+function index(db){const resolutions=new Map(db.all('SELECT * FROM discovery_resolutions').map(r=>[r.artist_id,r])),links=new Map();for(const r of db.all("SELECT artist_id,target FROM artist_links WHERE target LIKE 'https://open.spotify.com/artist/%'")){try{const u=new URL(r.target),id=nativeId(u.pathname.split('/')[2]);if(u.hostname!=='open.spotify.com'||!id)continue;if(!links.has(r.artist_id))links.set(r.artist_id,new Set());links.get(r.artist_id).add(id);}catch{}}return a=>{if(!a)return null;const direct=nativeId(a.spotify_id);if(direct)return direct;const ids=links.get(a.id);if(ids?.size===1)return [...ids][0];const r=resolutions.get(a.id);return r?.status==='resolved'?nativeId(r.spotify_id):null;};}
+module.exports={index,nativeId};

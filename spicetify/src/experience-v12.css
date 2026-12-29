@@ -1,0 +1,5 @@
+.rw-playlist-row-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;flex:0 1 auto}.rw-playlist-purpose{padding:18px 22px;margin:14px 0;border:1px solid #ffffff16;border-radius:12px;background:#ffffff03}.rw-playlist-purpose>p:last-child{white-space:pre-wrap;font-size:15px;line-height:1.7;margin-bottom:0}.rw-playlist-intent{font-size:15px;line-height:1.7;color:var(--muted)}#rwPlaylistBriefForm{max-width:680px}#rwPlaylistBriefForm label{display:flex;flex-direction:column;gap:10px}#rwPlaylistBriefText{resize:vertical;width:100%;box-sizing:border-box;min-height:150px;line-height:1.6;font-size:15px;padding:14px}#rwPlaylistBriefForm details p{white-space:pre-wrap}.aside-bottom>[data-action=leaveSkin]{text-align:left}@media(max-width:850px){.rw-playlist-row-actions{max-width:155px}.rw-playlist-row-actions button{font-size:12px;padding:9px}}
+
+/* Give the macOS window controls room above the brand and navigation. */
+.realwave-shell aside{padding-top:50px}
+@media(max-width:800px){.realwave-shell aside{padding-top:36px}}

@@ -1,0 +1,22 @@
+/* Keep native window dragging separate from all interactive RealWave controls. */
+.realwave-shell button,.realwave-shell input,.realwave-shell select,.realwave-shell textarea,.realwave-shell a,.realwave-shell summary{-webkit-app-region:no-drag;touch-action:manipulation}
+.realwave-shell header{min-height:104px;padding-top:28px;box-sizing:border-box}
+.header-actions .connect{display:inline-flex;align-items:center;justify-content:center;min-height:40px;min-width:44px;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;position:relative;z-index:4}
+button[aria-busy=true]{cursor:progress;opacity:.7}
+.rw-genre-modes{display:flex;justify-content:flex-end;gap:4px;margin:12px 0 18px}
+.rw-genre-modes button{font-size:14px;padding:10px 15px;border:1px solid var(--line);border-radius:20px;color:var(--muted)}
+.rw-genre-modes button.active{background:var(--green);color:#142315;border-color:var(--green)}
+.rw-genre-branches,.rw-subgenre-list{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0}
+.rw-genre-branches button,.rw-subgenre-list button{font-size:14px;padding:9px 12px;border:1px solid var(--line);border-radius:16px}
+.rw-genre-branches button[aria-expanded=true]{border-color:var(--green);color:var(--green)}
+.rw-genre-branches span{margin-left:8px}.rw-graph-detail .rw-cards{grid-template-columns:repeat(2,minmax(0,1fr))}
+.rw-plan-search-row{display:flex;align-items:center;gap:18px;padding:14px 0;border-bottom:1px solid var(--line)}
+.rw-plan-preview{display:flex;align-items:center;gap:16px;text-align:left;flex:1;min-width:0;padding:0}
+.rw-plan-preview img{height:64px;width:64px;object-fit:cover;border-radius:7px;flex:0 0 64px}
+.rw-plan-preview[data-type=artist] img{border-radius:50%}
+.rw-plan-preview span{min-width:0}.rw-plan-preview b{font-size:16px;line-height:1.4;display:block}
+.rw-plan-preview small{display:block;font-size:14px;line-height:1.5;color:var(--muted);margin-top:4px}
+.rw-plan-preview:hover b{color:var(--green)}.rw-plan-search-row>.secondary{flex-shrink:0}
+@media(max-width:850px){.header-actions .connect{display:inline-flex;max-width:140px}.realwave-shell header{padding-left:16px;padding-right:16px}.rw-genre-modes{justify-content:flex-start}}
+
+.rw-startup{position:fixed;inset:0;z-index:2147483001;display:grid;place-items:center;place-content:center;gap:20px;background:#111d16;color:#b6d69e;font:500 18px system-ui,sans-serif;letter-spacing:.2px}

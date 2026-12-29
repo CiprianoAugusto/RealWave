@@ -1,0 +1,12 @@
+{
+  "name": "realwave-desktop",
+  "productName": "RealWave",
+  "version": "0.16.0",
+  "private": true,
+  "scripts": {
+    "test": "node --test test/realwave.test.cjs && node maintenance/listening-completion-20261121/verify.cjs",
+    "start": "node installer/start.cjs",
+    "dist": "python3 installer/package.py",
+    "build": "node spicetify/scripts/build.cjs --check"
+  }
+}
