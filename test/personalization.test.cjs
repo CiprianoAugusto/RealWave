@@ -123,3 +123,35 @@ test('local picks remain visible before AI review and returned IDs are restricte
  const output=C.validate('weeklyMix',{picks:[{id:stranger},{id:match},{id:match}]},{candidates:feed.weeklyMix});
  assert.deepEqual(output.picks.map(p=>p.id),[match]);
 });
+
+test('the support dialog bundles both donation codes, works in both languages and restores focus',()=>{
+ const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
+ const bundle=require('../installer/start.cjs').buildTemplate();
+ const assets=JSON.parse(bundle.match(/const REALWAVE_DONATIONS=(.*);/)[1]);
+ for(const [id,file,mime] of [['pix','livepix.svg','svg+xml'],['paypal','paypal.png','png']]){
+   const bytes=fs.readFileSync(path.join(__dirname,'../spicetify/assets',file));
+   assert.equal(assets[id],'data:image/'+mime+';base64,'+bytes.toString('base64'));
+ }
+ const view=bundle.slice(bundle.indexOf('function rwSupportBar()'),bundle.indexOf('settings=()=>{setTimeout(()=>{rwReadProfile();'));
+ for(const [locale,title] of [['pt-BR','Ajude a manter o projeto'],['en-US','Help keep the project going']]){
+   let closed,html='',focus=false;
+   const attrs=new Map();
+   const dialog={setAttribute:(k,v)=>attrs.set(k,v),removeAttribute:k=>attrs.delete(k),addEventListener:(k,fn)=>{if(k==='close')closed=fn;}};
+   const ctx={$:()=>dialog,E:s=>s,rwText:require('../lib/language.cjs').forLocale(locale),REALWAVE_DONATIONS:assets,modal:value=>{html=value;}};
+   vm.runInNewContext(view,ctx);
+   const bar=ctx.rwSupportBar();
+   assert.ok(bar.includes(title)&&bar.includes('data-action="rwDonate"'));
+   assert.equal(bar.match(/<button/g).length,1);
+   assert.ok(!bar.includes('<img'));
+   ctx.rwDonate({isConnected:true,focus:()=>{focus=true;}});
+   assert.ok(html.includes(title));
+   assert.equal(attrs.get('aria-labelledby'),'rwDonateTitle');
+   assert.equal(html.match(/<img /g).length,2);
+   assert.ok(html.includes(assets.pix)&&html.includes(assets.paypal));
+   assert.deepEqual([...html.matchAll(/href="([^"]+)"/g)].map(m=>m[1]),['https://livepix.gg/augustocipriano','https://www.paypal.com/qrcodes/p2pqrc/LKWGQKFEC5P4W']);
+   assert.doesNotMatch(html,/<iframe|<script|src="https?:/i);
+   closed();
+   assert.equal(attrs.size,0);
+   assert.equal(focus,true);
+ }
+});
