@@ -66,19 +66,19 @@ function listeningMix(db,accountId,preferences,now=Date.now(),history,vectors){
  return {mixRows,mixOptions,windowDays:WINDOW_DAYS,lastListen,
    listeningMinutes:Object.fromEntries(ranked.map(key=>[key,Math.round(proof.get(key))]))};
 }
-function profile(db,accountId,{library,artists,index,now=Date.now()}){
+function profile(db,accountId,{library,artists,index,now=Date.now(),identify=require("./identity.cjs").index(db)}){
  const history=db.all('SELECT * FROM listening_events WHERE account_id=? AND listened_ms>=30000 AND started_at<=? ORDER BY started_at',accountId,now),recent=new Map(),lastPlayed=new Map(),events=[],caps=new Map(),sustained=new Map(),vectors=vectorIndexes.get(index)||new Map([...index].map(([id,rows])=>[id,vector(rows)]));vectorIndexes.set(index,vectors);
  for(const e of history){const ids=[...new Set(parse(e.artist_ids)||[])];for(const id of ids)lastPlayed.set(id,Math.max(lastPlayed.get(id)||0,e.started_at));if(e.started_at<now-28*DAY)continue;const day=new Date(e.started_at).toLocaleDateString('en-CA'),capKey=day+'|'+e.track_id,used=caps.get(capKey)||0,seconds=Math.max(0,Math.min(e.listened_ms/1000,600-used));caps.set(capKey,used+seconds);if(!seconds)continue;for(const id of ids){if(!sustained.has(id))sustained.set(id,{decayed:0,seconds:0,tracks:new Set(),days:new Set()});const s=sustained.get(id);s.decayed+=seconds/ids.length*2**(-(now-e.started_at)/(14*DAY));s.seconds+=seconds/Math.max(1,ids.length);s.tracks.add(e.track_id);s.days.add(day);}if(e.started_at>=now-7*DAY){events.push({...e,ids,day,seconds});for(const id of ids)recent.set(id,(recent.get(id)||0)+seconds/Math.max(1,ids.length));}}
  const followedIds=new Set(library.filter(a=>a.followed).map(a=>a.id));
- const {seeds,historyWeight,taste}=signals.signals(db,accountId,followedIds,sustained,vectors,aggregate,blend);
+ const {seeds,historyWeight,taste:prior}=signals.signals(db,accountId,followedIds,sustained,vectors,aggregate,blend);
+ const feedback=require('./feedback.cjs').learn(db,accountId,{history,now,vectors,artists,identify,vector});
+ const taste=feedback.influence?blend(prior,normalize(feedback.weights),feedback.influence):prior;
  const preferences=require('./preferences.cjs').read(db,accountId);
  const manual=preferences.mix;
  const mixSettings=manual||nav.proportional(taste);
- const selected=new Set((manual||[]).filter(r=>r.percent>0).map(r=>canonical(r.name)));
- const blocked=new Set((manual||[]).filter(r=>!r.percent).map(r=>canonical(r.name)));
  const peak=Math.max(0,...taste.values());
- const supported=new Set([...taste].filter(([g,w])=>w>=peak*.02&&!blocked.has(g)).map(([g])=>g));
- for(const g of selected)supported.add(g);
+ const supported=new Set([...taste].filter(([g,w])=>w>=peak*.02).map(([g])=>g));
+ // The automatic model must not learn the slider settings as listening evidence.
  const activeFamilies=new Set(supported);
  const links=signals.neighbors(db,seeds);
  const related=signals.associations(vectors,supported,taste,context);
@@ -93,20 +93,20 @@ function profile(db,accountId,{library,artists,index,now=Date.now()}){
    let score=0,coverage=0,dominantFamily,largest=0,best=0,from,reason='weak_overlap';
    for(const [g,w] of v){
      if(w>largest){dominantFamily=g;largest=w;}
-     if(blocked.has(g))continue;
+
      const direct=supported.has(g),pair=related.get(g);
      // A more specific style may share a full parent term, e.g. pagode romântico.
      const words=g.split(' ');
      const parent=!direct&&words.length>1?words.find(k=>k.length>3&&supported.has(k)&&!parents.has(k)):null;
      const via=direct?g:pair?.from||parent;
      if(!via)continue;
-     const part=direct?(taste.get(g)||0)+(selected.has(g)?.25:0):pair?.score||(taste.get(parent)||0)*.32;
+     const part=direct?(taste.get(g)||0):pair?.score||(taste.get(parent)||0)*.32;
      if(part<=0)continue;
      coverage+=w;matches.push(via);score+=part*Math.sqrt(w);
      if(part*w>best){best=part*w;from=anchor.get(via)?.id;reason=direct?'shared_style':pair?'related_style':'subgenre';}
    }
    if(coverage<.15){score=0;matches.length=0;from=undefined;}
-   if(edge&&(!blocked.size||![...v.keys()].some(g=>blocked.has(g)))){
+   if(edge){
      if(score>0||edge.score>=.65){
        score+=edge.score*Math.max(.025,peak*.22);from=edge.seed;reason='similar_artist';
      }
@@ -117,6 +117,6 @@ function profile(db,accountId,{library,artists,index,now=Date.now()}){
  }
  const totalSeconds=events.reduce((sum,e)=>sum+e.seconds,0),tracks=new Set(events.map(e=>e.track_id)),days=new Set(events.map(e=>e.day)),genreProof=new Map();for(const e of events)for(const id of e.ids)for(const [g,weight] of vectors.get(id)||[]){if(context.has(g)||weight<.04)continue;if(!genreProof.has(g))genreProof.set(g,{seconds:0,tracks:new Set(),artists:new Set(),days:new Set()});const p=genreProof.get(g);p.seconds+=e.seconds*weight/Math.max(1,e.ids.length);if(weight>=.1){p.tracks.add(e.track_id);p.artists.add(id);p.days.add(e.day);}}
  const ranked=[...genreProof].sort((a,b)=>b[1].seconds-a[1].seconds),top=ranked[0],proof=top?.[1],name=top?.[0],share=proof?proof.seconds/Math.max(1,totalSeconds):0,ready=!!proof&&totalSeconds>=1800&&proof.tracks.size>=8&&proof.artists.size>=3&&proof.days.size>=2&&share>=.25&&events.at(-1).started_at-events[0].started_at>=20*3600000;
- return {recent,lastPlayed,taste,vectors,evidence,supported,activeFamilies,preferences,seeds,mixSettings:mixSettings.length?mixSettings:null,historyAvailable:events.length>0,genreSignal:{ready,name,share,seconds:totalSeconds,tracks:tracks.size,activeDays:days.size,reason:ready?'consistent_weekly_history':'building_history'},weights:[...taste].filter(([g])=>supported.has(g)).sort((a,b)=>b[1]-a[1]).slice(0,18),diagnostics:{historyWeight,followedArtists:followedIds.size,activeFamilies:[...activeFamilies],familyWeights:Object.fromEntries(taste),seedArtists:seeds.size,likedArtists:[...seeds.values()].filter(s=>s.liked).length,albumArtists:[...seeds.values()].filter(s=>s.album).length,playlistArtists:[...seeds.values()].filter(s=>s.playlist).length}};
+ return {recent,lastPlayed,taste,vectors,evidence,supported,activeFamilies,preferences,seeds,mixSettings:mixSettings.length?mixSettings:null,historyAvailable:events.length>0,genreSignal:{ready,name,share,seconds:totalSeconds,tracks:tracks.size,activeDays:days.size,reason:ready?'consistent_weekly_history':'building_history'},weights:[...taste].filter(([g])=>supported.has(g)).sort((a,b)=>b[1]-a[1]).slice(0,18),diagnostics:{feedback:feedback.stats,historyWeight,followedArtists:followedIds.size,activeFamilies:[...activeFamilies],familyWeights:Object.fromEntries(taste),seedArtists:seeds.size,likedArtists:[...seeds.values()].filter(s=>s.liked).length,albumArtists:[...seeds.values()].filter(s=>s.album).length,playlistArtists:[...seeds.values()].filter(s=>s.playlist).length}};
 }
 module.exports={listeningMix,profile,vector,family,canonical,normalize,blend,context,parents};

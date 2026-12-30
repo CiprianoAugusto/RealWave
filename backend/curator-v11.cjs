@@ -61,8 +61,9 @@ function context(db,account,{kind='profile',entity='',cycleId='',now=Date.now()}
   return {kind,artist:{id:a.id,name:a.name,spotify_id:a.spotify_id,mbid:a.mbid,country:a.country,genres,biography:a.description,identifiers:ids},albums,previous:artistStudy(db,account,entity),catalogDate:albums.find(a=>a.release_date&&a.release_date<=new Date(now).toISOString().slice(0,10))?.release_date||'',sources:editorial.sources};
  }
  const m=require('./recommend.cjs').buildModel(db,account,now),cycle=parse(db.get('SELECT payload FROM curator_cycles WHERE id=? AND account_id=?',cycleId,account)?.payload),input={kind,entity,today:new Date(now).toLocaleDateString('en-CA'),profile:kind==='radar'?null:kind==='playlist'?{genres:m.weights.map(([name,weight])=>({name,weight})),previousProfile:result(db,account,'profile')?.profile}:profileContext(db,account,m,now),sources:editorial.sources};
- if(cycle?.mixSettings&&['weeklyMix','rediscover','newArtists','outsideMainstream','newReleases','worthy','highlights'].includes(kind)){
-   input.requestedGenrePercentages=cycle.mixSettings;
+ if((cycle?.selectionPolicy||cycle?.mixSettings)&&['weeklyMix','rediscover','newArtists','outsideMainstream','newReleases','worthy','highlights'].includes(kind)){
+   input.requestedGenrePercentages=cycle.selectionPolicy?.mix||[];
+   input.automaticTaste=cycle.selectionPolicy?.automatic||[];input.personalizationLimit=0.6;
    input.referenceArtists=cycle.referenceArtists||[];
  }
  const exposures=db.all('SELECT section,entity_key,payload,at FROM recommendation_exposures WHERE account_id=? AND at>=? ORDER BY at DESC LIMIT 160',account,now-60*DAY);input.exposureHistory=exposures.map(e=>({section:e.section,id:e.entity_key,name:parse(e.payload)?.name,artist:parse(e.payload)?.artist?.name||parse(e.payload)?.artist_name,at:e.at}));
@@ -79,7 +80,7 @@ function context(db,account,{kind='profile',entity='',cycleId='',now=Date.now()}
  else candidates=cycle?.artistSections?.[kind]||cycle?.[kind]||[];
  if(kind==='worthy')candidates=cycle?.worthyCandidates||cycle?.worthy||[];
  if(kind==='newReleases')candidates=cycle?.releaseCandidates||cycle?.newReleases||[];
- input.candidates=candidates.slice(0,80).map(a=>({id:a.id,name:a.name,referenceScores:input.referenceArtists?.length?(a.artist||a).referenceScores:undefined,artist:a.artist?.name||a.artist_name,artistId:a.artist_id,album:a.album_name,releaseYear:a.release_year,durationMs:a.duration_ms,genres:a.genres||a.artist?.genres||m.genres.get(a.artist_id||a.id)||[],releaseDate:a.release_date,listeners:a.listeners,evidence:a.evidence,audience:a.audience,alreadyFollowed:a.artist_id?m.known(a.artist_id):m.known(a.id)}));input.section=labels[kind]||kind;return input;
+ input.candidates=candidates.slice(0,80).map(a=>({id:a.id,name:a.name,referenceScores:kind==='playlist'||input.referenceArtists?.length?(a.artist||a).referenceScores:undefined,artist:a.artist?.name||a.artist_name,artistId:a.artist_id,album:a.album_name,releaseYear:a.release_year,durationMs:a.duration_ms,genres:a.genres||a.artist?.genres||m.genres.get(a.artist_id||a.id)||[],releaseDate:a.release_date,listeners:a.listeners,evidence:a.evidence,audience:a.audience,alreadyFollowed:a.artist_id?m.known(a.artist_id):m.known(a.id)}));input.section=labels[kind]||kind;return input;
 }
 function parseOutput(text){const s=String(text).trim().replace(/^```(?:json)?\s*/,'');if(s[0]!=='{')throw Error('Expected JSON object');let depth=0,quoted=false,escape=false;for(let i=0;i<s.length;i++){const c=s[i];if(quoted){if(escape)escape=false;else if(c==='\\')escape=true;else if(c==='"')quoted=false;continue;}if(c==='"')quoted=true;else if(c==='{')depth++;else if(c==='}'&&--depth===0)return JSON.parse(s.slice(0,i+1));}throw Error('Incomplete JSON');}
 function validate(kind,output,input,rawCitations=[],now=Date.now()){
@@ -153,7 +154,9 @@ class Curator {
   if(enabled)this.ensureCycle(account,force,prepared);
   const pending=enabled&&this.activeCycle(account),saved=!pending&&this.savedFeed(account);
   const current=renewal.latest(this.db,account),edition=radar.ensure(this,account);
-  const decorate=feed=>({...feed,globalRadar:edition.items,radarRevision:radar.revision(this.db,account,now),radarAt:edition.at,weeklyRadar:true});
+  const showLive=require('./weekly-listening.cjs').showLive(this.db,account);
+  const visible=items=>Array.isArray(items)?require('../lib/listening-plan.cjs').visibleAlbums(items,showLive):items;
+  const decorate=feed=>({...feed,newReleases:visible(feed.newReleases),worthy:visible(feed.worthy),highlights:visible(feed.highlights),globalRadar:visible(edition.items),radarRevision:radar.revision(this.db,account,now),radarAt:edition.at,weeklyRadar:true});
   if(!force&&!pending&&saved?.version===require('./recommend.cjs').VERSION&&saved.nextRefreshAt>now&&(!current||saved.createdAt>=current.created_at))return decorate(saved);
   const rec=require('./recommend.cjs');
   // Local recommendations remain available while an external review is pending.
@@ -312,18 +315,18 @@ class Curator {
   if(!this.enabled(account)||cycle.created_at+(Number(this.settings?.().cadenceDays)||4)*DAY<=this.now())return;
   const base=parse(this.db.get('SELECT payload FROM curator_cycles WHERE id=?',cycle.id).payload),seen=new Map(this.db.all('SELECT entity_key,COUNT(*) n FROM recommendation_exposures WHERE account_id=? AND at>? AND at<? GROUP BY entity_key',account,this.now()-45*DAY,base.createdAt).map(r=>[r.entity_key,r.n])),reviews=new Map(tasks.map(t=>[t.kind+':'+t.entity_id,parse(this.db.get('SELECT payload FROM curator_results WHERE task_id=?',t.id)?.payload)])),get=k=>reviews.get(k+':'),feed={...base,id:cycle.id,createdAt:base.createdAt,nextRefreshAt:base.createdAt+(Number(this.settings?.().cadenceDays)||4)*DAY,curatorVersion:VERSION,curatorProfile:result(this.db,account,'profile')?.profile};
   const model=require('./recommend.cjs').buildModel(this.db,account,this.now());
-  const select=(items,review,limit)=>require('../lib/genre-navigation.cjs').distribute(blend(items,review,{limit:base.mixSettings?items.length:limit,seen}),base.mixSettings,limit);
+  const select=(items,review,limit)=>require('./selection.cjs').select(blend(items,review,{limit:items.length,seen}),model.policy,limit);
   model.rotationCost=require('./recommend.cjs').rotation(this.db,account,base.createdAt);
   const pools={};
-  for(const k of ['weeklyMix','rediscover','newArtists','outsideMainstream'])pools[k]=blend((base.artistSections?.[k]||base[k]||[]).filter(a=>model.ready(a.id)&&model.affinity(a.id)>0&&(k==='rediscover'?model.known(a.id):k==='weeklyMix'&&a.followed?model.known(a.id):!model.known(a.id)&&!model.observed(a.id))).map(a=>({...a,spotify_id:model.identify(a),nativeVerified:true})),get(k),{limit:Infinity,seen});
+  for(const k of ['weeklyMix','rediscover','newArtists','outsideMainstream'])pools[k]=blend((base.artistSections?.[k]||base[k]||[]).filter(a=>model.ready(a.id)&&model.eligible(a.id)&&(k==='rediscover'?model.known(a.id):k==='weeklyMix'&&a.followed?model.known(a.id):!model.known(a.id)&&!model.observed(a.id))).map(a=>({...a,spotify_id:model.identify(a),nativeVerified:true})),get(k),{limit:Infinity,seen});
   feed.newReleases=select(require('./recommend.cjs').rotate(require('./insights.cjs').verified(this.db,base.releaseCandidates||base.newReleases||[]),model.rotationCost),get('newReleases'),18).map(a=>albumData(this.db,account,a));
   const leadWorthy=this.leadAlbums(account,'worthy',cycle.id).filter(a=>model.affinity(a.artist_id)>0&&!model.known(a.artist_id)&&!model.observed(a.artist_id)),original=require('./insights.cjs').verified(this.db,base.worthyCandidates||base.worthy||[]);
   const worthy=blend([...new Map([...original,...leadWorthy].map(a=>[a.id,a])).values()],get('worthy'),{limit:48,seen});feed.worthy=renewal.albums(this.db,account,worthy,model,base.createdAt,base.mixSettings).map(a=>albumData(this.db,account,a));
-  feed.highlights=blend(require('./insights.cjs').spotlight(this.db,feed.newReleases,base.createdAt,renewal.previous(this.db,account,'highlights',base.createdAt)),get('highlights'),{limit:3}).map(a=>albumData(this.db,account,a));
+  feed.highlights=blend(require('./insights.cjs').spotlight(this.db,feed.newReleases,base.createdAt,renewal.previous(this.db,account,'highlights',base.createdAt),model.policy),get('highlights'),{limit:3}).map(a=>albumData(this.db,account,a));
   const additions=require('./insights.cjs').additions(this.db,account,this.now());feed.additions={...additions,artists:blend(additions.artists,get('additions'),{limit:12,seen})};
   for(const key of Object.keys(pools))pools[key]=renewal.rotate(pools[key],renewal.previous(this.db,account,key,base.createdAt));
   for(const key of ['newReleases','highlights'])feed[key]=renewal.rotate(feed[key],renewal.previous(this.db,account,key,base.createdAt));
-  Object.assign(feed,require('./recommend.cjs').chooseSections(pools,base.mixSettings,feed.additions.artists));
+  Object.assign(feed,require('./recommend.cjs').chooseSections(pools,base.mixSettings,feed.additions.artists,model.policy));
   feed.playlists=require('./curator-refinements.cjs').playlistGroups(this.db,account,base.playlists);
   feed.weeklyRadar=true;
   require('./curation.cjs').rememberFeed(this.db,feed);

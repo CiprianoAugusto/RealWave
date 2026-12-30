@@ -28,10 +28,14 @@ function rotate(items,seen){
 }
 function albums(db,account,items,model,before,mix){
  const seen=previous(db,account,'worthy',before),unique=new Map();
- for(const item of items)if(!unique.has(item.spotify_id||item.id))unique.set(item.spotify_id||item.id,item);
+ if(!require('./weekly-listening.cjs').showLive(db,account))items=require('../lib/listening-plan.cjs').visibleAlbums(items,false);
+ for(const item of items)if(!unique.has(item.spotify_id||item.id)){
+   const a=model.byId?.get(item.artist_id);
+   unique.set(item.spotify_id||item.id,a?{...item,artist:{...item.artist,...model.candidate(a)}}:item);
+ }
  const diversify=require('./discovery.cjs').diverseAlbums,distribute=require('../lib/genre-navigation.cjs').distribute;
  const pool=[...unique.values()],fresh=diversify(pool.filter(a=>!seen(a)),model,mix?60:12);
  const ranked=fresh.length>=12?fresh:diversify(pool,{...model,rotationCost:a=>seen(a)?100:model.rotationCost?.(a)||0},mix?60:12);
- return distribute(ranked,mix,12);
+ return require('./selection.cjs').select(ranked,model.policy||{mix},12);
 }
 module.exports={latest,anchor,expires,previous,rotate,albums};

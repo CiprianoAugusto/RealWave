@@ -3,9 +3,9 @@ const rwText=require('../lib/language.cjs');
 
 const {norm,parse,json}=require('./database.cjs');
 const {randomUUID,createHash}=require('node:crypto');
-const DAY=86400000,VERSION='realwave-graph-11';
+const DAY=86400000,VERSION='realwave-graph-12';
 const renewal=require('./renewal.cjs');
-const {distribute}=require('../lib/genre-navigation.cjs');
+const selection=require('./selection.cjs');
 const sum=a=>a.reduce((n,v)=>n+v,0);
 const recordingKey=t=>t.isrc || norm(t.name).replace(/\b(remastered?|remaster)\s*\d*/g,'').trim()+'|'+norm(t.artist_name);
 function overlap(a,b){const aa=new Set(a||[]),bb=new Set(b||[]);if(!aa.size||!bb.size)return 0;return [...aa].filter(x=>bb.has(x)).length/Math.sqrt(aa.size*bb.size);}
@@ -64,7 +64,7 @@ function referenceModel(db,profile,artists,byId,identify){
       ref.shared.set(neighbor,Math.max(ref.shared.get(neighbor)||0,row.n));
     }
     const selected=(profile.mixSettings||[]).filter(r=>r.percent>0&&ref.styles.has(r.name)).map(r=>r.name);
-    ref.selected=new Set(selected);
+    ref.selected=new Set(ref.styles);
     references.push({name:ref.name,styles:selected});
   }
   const isReference=a=>groups.has(key(a)),cache=new Map();
@@ -75,12 +75,12 @@ function referenceModel(db,profile,artists,byId,identify){
       const edge=ref.neighbors.get(key(a))||0;
       const shared=tags.filter(g=>ref.styles.has(g));
       for(const g of tags){
-        if(!ref.selected.has(g)&&!(edge&&!ref.selected.size&&[...ref.styles].some(s=>family(s)===family(g))))continue;
+        if(!ref.selected.has(g)&&!edge)continue;
         // Similarity edges have priority. An overlap beyond the requested
         // subgenre distinguishes artists when the two are not directly linked.
         const overlap=shared.filter(s=>s!==g&&!parents.has(s)).length;
         const common=ref.shared.get(key(a))||0;
-        const score=edge ? .8+.2*edge : Math.min(.79,overlap*.15+Math.min(4,common)*.16);
+        const score=edge ? .8+.2*edge : Math.min(.79,overlap*.15+Math.min(4,common)*.16+(!parents.has(g)&&ref.styles.has(g)?.05:0));
         if(score>0)result[g]=Math.max(result[g]||0,score);
       }
     }
@@ -94,14 +94,33 @@ function buildModel(db,accountId,now=Date.now()){
   const fields='a.id,a.name,a.name_key,a.spotify_id,a.mbid,a.country,a.image,a.listeners,a.debut_date,a.discography_complete,a.identity_confidence,a.updated_at';
   const rows=db.all(`SELECT ${fields} FROM artists a JOIN (SELECT DISTINCT artist_id FROM artist_genres WHERE kind='genre' UNION SELECT target_id FROM similarities UNION SELECT artist_id FROM similarities UNION SELECT artist_id FROM artist_overrides WHERE account_id=?) g ON g.artist_id=a.id`,accountId),byId=new Map([...rows,...library].map(a=>[a.id,a])),artists=[...byId.values()];
   const index=db.genreIndex(accountId),genres=new Map(artists.map(a=>[a.id,(index.get(a.id)||[]).map(g=>g.name_key)])),genreNames=new Map([...index.values()].flat().map(g=>[g.name_key,g.name]));
-  const tasteProfile=require('./taste.cjs').profile(db,accountId,{library,artists,index,now}),{recent,lastPlayed,taste,historyAvailable,genreSignal,weights}=tasteProfile;if(genreSignal.name)genreSignal.name=genreNames.get(genreSignal.name)||genreSignal.name;
-  const evidenceCache=new Map(),evidence=id=>{if(!evidenceCache.has(id))evidenceCache.set(id,tasteProfile.evidence(id));return evidenceCache.get(id);},affinity=id=>evidence(id).score,identify=require('./identity.cjs').index(db),ready=id=>!!identify(byId.get(id));
+  const identify=require('./identity.cjs').index(db),tasteProfile=require('./taste.cjs').profile(db,accountId,{library,artists,index,now,identify}),{recent,lastPlayed,taste,historyAvailable,genreSignal,weights}=tasteProfile;if(genreSignal.name)genreSignal.name=genreNames.get(genreSignal.name)||genreSignal.name;
+  const evidenceCache=new Map(),evidence=id=>{if(!evidenceCache.has(id))evidenceCache.set(id,tasteProfile.evidence(id));return evidenceCache.get(id);},affinity=id=>evidence(id).score,ready=id=>!!identify(byId.get(id));
   for(const [id,seed] of tasteProfile.seeds)if(seed.liked||seed.album||seed.playlist)members.add(id);
   const followed=new Set(library.map(a=>a.id)),followedNative=new Set([...members].map(id=>identify(byId.get(id))).filter(Boolean)),heardNative=new Set([...lastPlayed.keys()].map(id=>identify(byId.get(id))).filter(Boolean)),known=id=>members.has(id)||followedNative.has(identify(byId.get(id))),observed=id=>lastPlayed.has(id)||heardNative.has(identify(byId.get(id)));
   const reference=referenceModel(db,tasteProfile,artists,byId,identify);
+  const policy=selection.policy(tasteProfile);
+  const directed=new Set((policy.mix||[]).filter(r=>r.percent>0).map(r=>r.name));
+  const eligible=id=>affinity(id)>0||[...tasteProfile.vectors.get(id)?.keys()||[]].some(g=>directed.has(g))||!!(policy.references&&byId.has(id)&&reference.scores(byId.get(id)));
   const candidate=a=>({...a,referenceScores:reference.scores(a),spotify_id:identify(a)||null,nativeVerified:!!identify(a),affinityEvidence:evidence(a.id),genres:(genres.get(a.id)||[]).map(g=>genreNames.get(g)||g),followed:known(a.id),known:known(a.id),followedReference:true});
-  let trackArtists,popularTracks;
-  return {library,members,artists,byId,genres,reference,ready,identify,known,observed,tasteProfile,recent,lastPlayed,taste,weights,affinity,followed,historyAvailable,genreSignal,candidate,now,get trackArtists(){if(!trackArtists){trackArtists=new Map();for(const row of db.all('SELECT * FROM track_artists')){if(!trackArtists.has(row.track_id))trackArtists.set(row.track_id,[]);trackArtists.get(row.track_id).push(row.artist_id);}}return trackArtists;},get popularTracks(){return popularTracks||=db.all("SELECT * FROM tracks WHERE source='spotify' AND popularity_rank<=10 ORDER BY popularity_rank,updated_at DESC LIMIT 3000").concat(db.all("SELECT * FROM tracks WHERE source<>'spotify' AND (popularity_rank<=10 OR listeners>=1000) ORDER BY listeners DESC LIMIT 5000"));}};
+  let trackArtists,popularTracks,resolutions;
+  function resolvedTrack(id){
+    if(!resolutions){
+      resolutions=new Map();
+      for(const row of db.all('SELECT source_id,payload FROM track_resolutions ORDER BY rowid'))resolutions.set(row.source_id,row.payload);
+    }
+    return resolutions.has(id)?parse(resolutions.get(id)):null;
+  }
+  return {library,members,artists,byId,genres,policy,eligible,resolvedTrack,reference,ready,identify,known,observed,tasteProfile,recent,lastPlayed,taste,weights,affinity,followed,historyAvailable,genreSignal,candidate,now,get trackArtists(){if(!trackArtists){trackArtists=new Map();for(const row of db.all('SELECT * FROM track_artists')){if(!trackArtists.has(row.track_id))trackArtists.set(row.track_id,[]);trackArtists.get(row.track_id).push(row.artist_id);}}return trackArtists;},get popularTracks(){return popularTracks||=db.all("SELECT * FROM tracks WHERE source='spotify' AND popularity_rank<=10 ORDER BY popularity_rank,updated_at DESC LIMIT 3000").concat(db.all("SELECT * FROM tracks WHERE source<>'spotify' AND (popularity_rank<=10 OR listeners>=1000) ORDER BY listeners DESC LIMIT 5000"));}};
+}
+function trackReference(track,model){
+ if(!model.policy.references)return;
+ const scores={};
+ for(const id of track.artistIds||[]){
+   const a=model.byId.get(id);
+   if(a)for(const [g,v] of Object.entries(model.reference.scores(a)||{}))scores[g]=Math.max(scores[g]||0,v);
+ }
+ return scores;
 }
 function playlistRecommendations(db,accountId,playlistId,model,limit=8){
   const playlist=db.get('SELECT * FROM playlists WHERE account_id=? AND (spotify_id=? OR id=?)',accountId,playlistId,playlistId);if(!playlist||playlist.owner_id!==accountId)return null;
@@ -119,23 +138,23 @@ function playlistRecommendations(db,accountId,playlistId,model,limit=8){
     const gs=[...new Set(ids.flatMap(id=>model.genres.get(id)||[]).map(require('./taste.cjs').canonical))],style=overlap(topGenres,gs),familiar=ids.some(id=>artists.has(id));
     if((!style&&!familiar)||!hasIntent&&!ids.some(id=>model.affinity(id)>0))continue;
     const popularity=t.popularity_rank?1/Math.sqrt(t.popularity_rank):Math.min(1,Math.log1p(t.listeners||0)/16);
-    const resolved=db.get('SELECT payload FROM track_resolutions WHERE source_id=? ORDER BY rowid DESC LIMIT 1',t.id),native=resolved?parse(resolved.payload):null;
+    const native=model.resolvedTrack(t.id);
     candidates.push({...t,...(native?{spotify_id:native.spotify_id,duration_ms:native.duration_ms,image:native.image,album_spotify_id:native.album_spotify_id,album_name:native.album_name}:{}),artistIds:ids,genres:gs,score:style*(hasIntent?.75:.65)+(familiar ? .2 : 0)+personal*.1+popularity*.05,evidence:{genres:gs.filter(g=>topGenres.includes(g)),sameArtist:familiar,popularityRank:t.popularity_rank,listeners:t.listeners,source:t.source,url:t.source_url}});
   }
   candidates.sort((a,b)=>b.score-a.score);
   const recent=renewal.previous(db,accountId,'playlist:'+(playlist.spotify_id||playlist.id),model?.editionAt||Date.now());
   candidates.sort((a,b)=>Number(recent(a))-Number(recent(b)));
-  const picked=[],recordings=new Set(),perArtist=new Map();for(const t of candidates){if(recordings.has(recordingKey(t)))continue;const id=t.artistIds[0]||t.artist_name;if((perArtist.get(id)||0)>=(hasIntent&&limit>3?8:2))continue;perArtist.set(id,(perArtist.get(id)||0)+1);recordings.add(recordingKey(t));picked.push(t);if(picked.length===limit)break;}
-  return {playlist:{id:playlist.spotify_id||playlist.id,name:playlist.name,image:playlist.image},signature:require('./playlist-intent.cjs').signature(db,accountId,playlistId),genres:topGenres,tracks:picked};
+  const picked=[],recordings=new Set(),perArtist=new Map();for(const t of candidates){if(recordings.has(recordingKey(t)))continue;const id=t.artistIds[0]||t.artist_name;if((perArtist.get(id)||0)>=(hasIntent&&limit>3?8:2))continue;perArtist.set(id,(perArtist.get(id)||0)+1);recordings.add(recordingKey(t));picked.push(t);if(picked.length===(model.policy.mix||model.policy.references?limit*6:limit))break;}
+  return {playlist:{id:playlist.spotify_id||playlist.id,name:playlist.name,image:playlist.image},signature:require('./playlist-intent.cjs').signature(db,accountId,playlistId),genres:topGenres,tracks:model.policy.mix||model.policy.references?selection.select(picked.map(t=>({...t,referenceScores:trackReference(t,model)})),model.policy,limit):picked};
 }
 // Reserve artists for narrow sections first. The mix gets the next eligible
 // candidates instead of losing cards later when the view hides duplicates.
-function chooseSections(pools,mixSettings,reserved=[]){
+function chooseSections(pools,mixSettings,reserved=[],policy={mix:mixSettings}){
   const seen=new Set(reserved.map(itemKey)),names=new Set(reserved.map(a=>norm(a.name)).filter(Boolean)),result={};
   for(const key of ['newArtists','outsideMainstream','rediscover','weeklyMix']){
     const pool=diverse((pools[key]||[]).filter(a=>a.spotify_id&&!seen.has(itemKey(a))&&(key!=='weeklyMix'||!a.followed)),Infinity);
     const distinct=diverse(pool.filter(a=>!names.has(norm(a.name))),Infinity,a=>norm(a.name)||itemKey(a));
-    const rows=distribute(distinct,mixSettings,12);
+    const rows=selection.select(distinct,policy,12);
     for(const a of rows)if(norm(a.name))names.add(norm(a.name));
     rows.forEach(a=>seen.add(itemKey(a)));result[key]=rows;
   }
@@ -149,24 +168,25 @@ function generate(db,accountId,{now=Date.now(),cadenceDays=4,force=false,persist
   const preferenceState=require('./preferences.cjs').read(db,accountId),preferenceRevision=preferenceState.revision,referenceSignature=preferenceState.referenceArtistIds.map(id=>[id,db.genres(id,accountId).map(g=>[g.name_key,g.weight,g.sources])]);
   const followedSignature=createHash('sha256').update(db.followedArtists(accountId).map(a=>a.id).sort().join('|')+'|'+(db.get('SELECT MAX(rowid) n FROM artist_overrides WHERE account_id=?',accountId).n||0)).update('|preferences:'+preferenceRevision+'|references:'+JSON.stringify(referenceSignature)).digest('hex');
   const cost=rotation(db,accountId,now);
-  const m=buildModel(db,accountId,now),curator=require('./ai-curation.cjs').latest(db,accountId,now),aiPicks=new Map((curator?.picks||[]).map(a=>[a.id,a.reason])),ranked=m.artists.filter(a=>m.affinity(a.id)>0&&!m.reference.isReference(a)).map(a=>({...m.candidate(a),affinity:m.affinity(a.id)*(aiPicks.has(a.id)?1.1:1),...(aiPicks.has(a.id)?{curatorReason:aiPicks.get(a.id)}:{})})).filter(a=>a.affinity>0).sort((a,b)=>b.affinity-a.affinity);
+  const m=buildModel(db,accountId,now),curator=require('./ai-curation.cjs').latest(db,accountId,now),aiPicks=new Map((curator?.picks||[]).map(a=>[a.id,a.reason])),ranked=m.artists.filter(a=>m.eligible(a.id)&&!m.reference.isReference(a)).map(a=>({...m.candidate(a),affinity:m.affinity(a.id)*(aiPicks.has(a.id)?1.1:1),...(aiPicks.has(a.id)?{curatorReason:aiPicks.get(a.id)}:{})})).sort((a,b)=>b.affinity-a.affinity);
   const mixSettings=m.tasteProfile.mixSettings;
-  const arrange=(items,limit)=>distribute(items,mixSettings,limit);
+  // Keep both sources in longlists. The quota applies once at display size.
+  const arrange=(items,limit=items.length)=>items.length<=limit?items:selection.select(items,m.policy,limit);
   const rediscover=arrange(rotate(ranked.filter(a=>m.followed.has(a.id)&&m.lastPlayed.has(a.id)&&m.lastPlayed.get(a.id)<=now-90*DAY),cost).map(a=>({...a,evidence:{type:'last_observed_listen',at:m.lastPlayed.get(a.id)}})));
   const fresh=rotate(ranked.filter(a=>!m.known(a.id)&&!m.observed(a.id)),cost,100);
   const mix=arrange(fresh.filter(a=>a.nativeVerified),120);
+  const live=require('./weekly-listening.cjs').showLive(db,accountId);
   const latest=[];
   for(const album of db.all("SELECT * FROM albums WHERE primary_type='album' AND release_date>=? AND release_date<=? ORDER BY release_date DESC",new Date(now-31*DAY).toISOString().slice(0,7),new Date(now).toISOString().slice(0,10))){
-    const a=m.byId.get(album.artist_id);if(!a||!m.affinity(a.id))continue;
-    if(require('../lib/listening-plan.cjs').isLive(album)||(parse(album.secondary_types)||[]).some(x=>['Compilation','Live','Remix'].includes(x)))continue;
+    const a=m.byId.get(album.artist_id);if(!a||!m.eligible(a.id))continue;
+    if((!live&&require('../lib/listening-plan.cjs').isLive(album))||(parse(album.secondary_types)||[]).some(x=>['Compilation','Remix'].includes(x)))continue;
     const dayPrecision=album.release_date.length===10,month=album.release_date.slice(0,7),currentMonth=new Date(now).toISOString().slice(0,7);
     if(dateInWindow(album.release_date,now-31*DAY,now)||album.release_date.length===7&&month===currentMonth)latest.push({...album,artist:m.candidate(a),thisWeek:dayPrecision&&dateInWindow(album.release_date,now-7*DAY,now)});
   }
   const newcomers=arrange(rotate(ranked.filter(a=>!m.known(a.id)&&!m.observed(a.id)&&a.discography_complete===1&&a.debut_date?.length===10&&a.debut_date<=new Date(now).toISOString().slice(0,10)&&a.debut_date.slice(0,4)===String(new Date(now).getUTCFullYear())),cost).map(a=>({...a,evidence:{type:'verified_debut',date:a.debut_date,source:'musicbrainz'}})),100);
   const measured=new Set(db.all("SELECT DISTINCT entity_id FROM source_records WHERE source='listenbrainz' AND kind='audience' AND json_extract(payload,'$.total_user_count') IS NOT NULL").map(r=>r.entity_id));
   const niche=arrange(rotate(ranked.filter(a=>!m.known(a.id)&&!m.observed(a.id)&&measured.has(a.id)&&a.listeners>0&&a.listeners<50000).sort((a,b)=>b.affinity-a.affinity||a.listeners-b.listeners),cost,100).map(a=>({...a,evidence:{type:'smaller_audience',listeners:a.listeners,source:'listenbrainz'}})),150);
-  const live=require('./weekly-listening.cjs').showLive(db,accountId);
-  const acclaimedPool=db.all("SELECT * FROM albums WHERE ((source='audiodb' AND score>=8) OR (source<>'audiodb' AND score>=4)) AND votes>=5 ORDER BY score DESC,votes DESC").filter(a=>(live||!require('../lib/listening-plan.cjs').isLive(a))&&m.affinity(a.artist_id)>0&&!m.known(a.artist_id)&&!m.observed(a.artist_id)&&!m.reference.isReference(m.byId.get(a.artist_id))).map(a=>({...a,artist:m.candidate(m.byId.get(a.artist_id)),evidence:{type:'community_rating',score:a.score,scale:a.source==='audiodb'?10:5,votes:a.votes,source:a.source,url:a.source_url}}));
+  const acclaimedPool=db.all("SELECT * FROM albums WHERE ((source='audiodb' AND score>=8) OR (source<>'audiodb' AND score>=4)) AND votes>=5 ORDER BY score DESC,votes DESC").filter(a=>(live||!require('../lib/listening-plan.cjs').isLive(a))&&m.eligible(a.artist_id)&&!m.known(a.artist_id)&&!m.observed(a.artist_id)&&!m.reference.isReference(m.byId.get(a.artist_id))).map(a=>({...a,artist:m.candidate(m.byId.get(a.artist_id)),evidence:{type:'community_rating',score:a.score,scale:a.source==='audiodb'?10:5,votes:a.votes,source:a.source,url:a.source_url}}));
   m.rotationCost=cost;m.editionAt=now;
   const wasWorthy=renewal.previous(db,accountId,'worthy',now);
   const acclaimed=require('./discovery.cjs').diverseAlbums(acclaimedPool,{...m,rotationCost:a=>wasWorthy(a)?100:cost(a)},60);
@@ -175,9 +195,9 @@ function generate(db,accountId,{now=Date.now(),cadenceDays=4,force=false,persist
   const artistSections={weeklyMix:mix,rediscover,newArtists:newcomers,outsideMainstream:niche};
   for(const key of Object.keys(artistSections))
     artistSections[key]=renewal.rotate(artistSections[key],renewal.previous(db,accountId,key,now));
-  const sections=chooseSections(artistSections,mixSettings);
-  const orderedReleases=renewal.rotate(releases,renewal.previous(db,accountId,'newReleases',now));
-  const result={id:randomUUID(),mixSettings,referenceArtists:m.reference.references,followedSignature,version:VERSION,accountId,createdAt:now,nextRefreshAt:now+cadenceDays*DAY,revision,historyAvailable:m.historyAvailable,genreSignal:m.genreSignal,genres:m.weights.map(([name,weight])=>({name,weight})),artistSections,artistCandidates:arrange(diverse([...newcomers.filter(a=>!a.nativeVerified).slice(0,32),...niche.filter(a=>!a.nativeVerified).slice(0,32),...fresh.filter(a=>!a.nativeVerified)],mixSettings?1000:100),100),tasteDiagnostics:m.tasteProfile.diagnostics,...sections,newReleases:orderedReleases.slice(0,18),releaseCandidates:diverse(latest,90,a=>norm(a.name)+'|'+a.artist_id),worthy,worthyCandidates:acclaimed,highlights:require('./insights.cjs').spotlight(db,orderedReleases,now,renewal.previous(db,accountId,"highlights",now)),playlists,coverage:{libraryArtists:m.library.length,withGenres:m.library.filter(a=>m.genres.get(a.id)?.length).length,observedArtists:m.lastPlayed.size},limits:{history:rwText("Missing history cannot establish a 90-day gap."),newArtists:rwText("Debuts require a complete discography and confirmed date."),worthy:rwText("Community ratings are distinct from awards and reviews.")}};
+  const sections=chooseSections(artistSections,mixSettings,[],m.policy);
+  const orderedReleases=selection.select(renewal.rotate(releases,renewal.previous(db,accountId,'newReleases',now)),m.policy,18);
+  const result={id:randomUUID(),mixSettings,selectionPolicy:m.policy,referenceArtists:m.reference.references,followedSignature,version:VERSION,accountId,createdAt:now,nextRefreshAt:now+cadenceDays*DAY,revision,historyAvailable:m.historyAvailable,genreSignal:m.genreSignal,genres:m.weights.map(([name,weight])=>({name,weight})),artistSections,artistCandidates:arrange(diverse([...newcomers.filter(a=>!a.nativeVerified).slice(0,32),...niche.filter(a=>!a.nativeVerified).slice(0,32),...fresh.filter(a=>!a.nativeVerified)],mixSettings?1000:100),100),tasteDiagnostics:m.tasteProfile.diagnostics,...sections,newReleases:orderedReleases.slice(0,18),releaseCandidates:diverse(latest,90,a=>norm(a.name)+'|'+a.artist_id),worthy,worthyCandidates:acclaimed,highlights:require('./insights.cjs').spotlight(db,orderedReleases,now,renewal.previous(db,accountId,"highlights",now),m.policy),playlists,coverage:{libraryArtists:m.library.length,withGenres:m.library.filter(a=>m.genres.get(a.id)?.length).length,observedArtists:m.lastPlayed.size},limits:{history:rwText("Missing history cannot establish a 90-day gap."),newArtists:rwText("Debuts require a complete discography and confirmed date."),worthy:rwText("Community ratings are distinct from awards and reviews.")}};
   // Empty pools during initial enrichment should not be cached for days.
   if(!mix.length&&!newcomers.length&&!niche.length&&!rediscover.length&&!worthy.length&&!releases.length&&!playlists.length)
     result.nextRefreshAt=Math.min(result.nextRefreshAt,now+10*60000);

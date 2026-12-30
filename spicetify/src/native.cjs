@@ -48,7 +48,7 @@ function albumObject(value) {
   const a = unwrap(value) || {}, artists = itemsOf(a.artists).length ? itemsOf(a.artists) : a.artist ? [a.artist] : [];
   const rawDate = a.date?.isoString || a.release_date || a.releaseDate?.isoString || a.releaseDate || (a.date?.year ? String(a.date.year) : '');
   const result = {id:idOf(a), uri:uriOf(a,'album'), type:'album', name:a.name || '', artists:artists.map(artistObject), images:imagesOf(a.coverArt || a.images), release_date:typeof rawDate === 'string' ? rawDate.replace(/^(\d{4}-\d{2}-\d{2})T.*$/,'$1') : '', album_type:a.type?.toLowerCase?.() || a.album_type || 'album', total_tracks:a.tracksV2?.totalCount ?? a.tracks?.totalCount ?? a.total_tracks ?? a.totalTracks};
-  if (a.isLive===true||a.is_live===true||a.live===true) result.live=true;
+  if (ListeningPlan.isLive(a)) result.live=true;
   if (a.secondary_types||a.secondaryTypes) result.secondary_types=a.secondary_types||a.secondaryTypes;
   if (a.label) result.label = typeof a.label === 'string' ? a.label : a.label.name;
   const credits = [...itemsOf(a.copyrights),...itemsOf(a.copyright),a.copyright];
@@ -228,7 +228,11 @@ function createTransport(sp, {cache, getData, notify, now=Date.now}) {
     if(!item?.uri)return null;
     const artists=Object.keys(m).filter(k=>/^artist_name(?::\d+)?$/.test(k)).sort().map(k=>({name:m[k],uri:m[k.replace('artist_name','artist_uri')],id:idOf(m[k.replace('artist_name','artist_uri')])}));
     const image=m.image_xlarge_url || m.image_large_url || m.image_url || '';
-    return {is_playing:!!p.isPlaying(),progress_ms:Math.max(0,p.getProgress?.()||0),shuffle_state:!!p.getShuffle?.(),repeat_state:['off','context','track'][p.getRepeat?.()||0]||'off',context_uri:d.context?.uri,device:{id:'spotify-native',name:rwText("Spotify on this computer"),type:'Computer',is_active:true,volume_percent:Math.round((p.getVolume?.()??.7)*100)},item:{id:idOf(item.uri),uri:item.uri,name:m.title || m.name || '',duration_ms:p.getDuration?.()||0,artists,album:{id:idOf(m.album_uri),name:m.album_title || '',release_date:d.context?.metadata?.releaseDate||'',images:image?[{url:image.replace(/^spotify:image:/,'https://i.scdn.co/image/')}]:[]}}};
+    const uri=d.context?.uri||d.contextUri||d.context_uri||sp.Platform?.PlayerAPI?._state?.context?.uri;
+    const playlistId=/^spotify:(?:user:[^:]+:)?playlist:([A-Za-z0-9]{22})$/.exec(uri||'')?.[1];
+    const position=d.index?.track??d.index?.itemIndex??d.trackIndex;
+    const playlist=playlistId?{id:playlistId,name:d.context?.metadata?.context_description||d.context?.metadata?.name||'',uid:item.uid||'',position:Number.isInteger(position)&&position>=0?position:null}:null;
+    return {is_playing:!!p.isPlaying(),progress_ms:Math.max(0,p.getProgress?.()||0),shuffle_state:!!p.getShuffle?.(),repeat_state:['off','context','track'][p.getRepeat?.()||0]||'off',context_uri:uri,playlist,device:{id:'spotify-native',name:rwText("Spotify on this computer"),type:'Computer',is_active:true,volume_percent:Math.round((p.getVolume?.()??.7)*100)},item:{id:idOf(item.uri),uri:item.uri,name:m.title || m.name || '',duration_ms:p.getDuration?.()||0,artists,album:{id:idOf(m.album_uri),name:m.album_title || '',release_date:d.context?.metadata?.releaseDate||'',images:image?[{url:image.replace(/^spotify:image:/,'https://i.scdn.co/image/')}]:[]}}};
   }
   async function all(path){const out=[];let next=path;const seen=new Set();while(next){if(seen.has(next)||seen.size>=200)throw Error(rwText("Incomplete pages. Previously loaded data preserved."));seen.add(next);const r=await api(next);out.push(...(r.items||[]));next=r.next;}return out;}
   async function artistDiscography(id){return request('discography-albums-v1:'+id,async()=>{const a=await artist(id),initial=a.discography?.albums;let groups=itemsOf(initial),total=initial?.totalCount;if(total!==undefined&&groups.length===total)return {artist:artistObject(a),albums:artistAlbums({discography:{albums:{items:groups}}}),complete:true};groups=[];for(let offset=0;offset<5000;offset+=50){const result=await graphql(['queryArtistDiscographyAlbums'],{uri:'spotify:artist:'+id,offset,limit:50,order:'DATE_ASC'}),section=result.artistUnion?.discography?.albums;if(!section)throw Error(rwText("Discography unavailable."));const batch=itemsOf(section);total=section.totalCount??total;groups.push(...batch);if(total!==undefined?groups.length>=total:batch.length<50)return {artist:artistObject(a),albums:artistAlbums({discography:{albums:{items:groups}}}),complete:true};if(!batch.length)throw Error(rwText("Incomplete discography."));}throw Error(rwText("Discography exceeded the reading limit."));});}
@@ -375,6 +379,43 @@ function createBridge(sp, {Service, seed={}, restored, persist=()=>{}, now=Date.
         }
         case 'setActivity':data.realwaveActivityPaused=!!args.paused;value={paused:data.realwaveActivityPaused};break;
         case 'player':value=transport.playerState();break;
+        case 'playingPlaylistPage':{
+          const state=transport.playerState(),id=state?.playlist?.id;
+          if(!id||id!==args.id)throw Error(rwText('Playback context changed.'));
+          const api=sp.Platform.PlaylistAPI,uri='spotify:playlist:'+id;
+          let offset=Number.isSafeInteger(args.offset)&&args.offset>=0?args.offset:0;
+          const limit=100,read=async start=>transport.need(api,'getContents')(uri,{offset:start,limit});
+          const [page,meta]=await Promise.all([
+            read(offset),
+            state.playlist.name?null:Promise.resolve().then(()=>api.getMetadata(uri)).catch(()=>null)
+          ]);
+          let rows=libraryPage(page);
+          const total=page.totalLength??page.totalItemCount??page.totalCount??page.total;
+          // A shuffled index can be a few entries away from the actual row.
+          // Only auto-locate on opening or song changes, never on manual paging.
+          const uid=state.playlist.uid,hasCurrent=list=>list.some(row=>uid?
+            (row.uid||trackOf(row)?.uid)===uid:trackOf(row)?.uri===state.item.uri);
+          if(args.focus&&!hasCurrent(rows)){
+            const starts=[offset-limit,offset+limit];
+            if(state.playlist.position-offset>=limit/2)starts.reverse();
+            for(const start of starts){
+              if(start<0||start>=total||start>offset&&rows.length<limit)continue;
+              if(transport.playerState()?.playlist?.id!==id)break;
+              const nearby=await read(start).then(libraryPage).catch(()=>[]);
+              if(hasCurrent(nearby)){rows=nearby;offset=start;break;}
+            }
+          }
+          const tracks=rows.flatMap((row,n)=>{
+            const item=trackOf(row);
+            if(!/^spotify:track:[a-zA-Z0-9]{22}$/.test(item?.uri||''))return [];
+            const t=trackObject(item);
+            return [{...t,spotify_id:t.id,artist_name:t.artists.map(a=>a.name).join(', '),playlistUid:row.uid||item.uid||'',playlistPosition:offset+n}];
+          });
+          const end=offset+rows.length;
+          value={id,name:state.playlist.name||meta?.name||data.playlists?.find(p=>p.id===id)?.name||rwText('Playlist'),tracks,offset,
+            next:rows.length&&(Number.isFinite(total)?end<total:rows.length===limit)?end:null};
+          break;
+        }
         case 'discography':value=await transport.artistDiscography(args.id);service.checkpoint();break;
         case 'scanPlaylist':{const p=data.playlists.find(p=>p.id===args.id);if(!p)throw Error(rwText("Playlist not found."));const result=await transport.all('/playlists/'+p.id+'/items?limit=200&rwScan='+(args.scanId||'current'));const tracks=result.map(x=>service.merge(x.track)).filter(Boolean).map(id=>data.tracks[id]);p.items=tracks.map(t=>({id:t.id}));p.loaded=true;p.access='ok';p.syncedAt=now();service.checkpoint();value={playlist:p,tracks};break;}
         case 'finishScan':service.checkpoint();await flush();value=true;break;
@@ -396,7 +437,9 @@ function createBridge(sp, {Service, seed={}, restored, persist=()=>{}, now=Date.
           const trackUri=args.trackUri||args.uris?.[0],known=trackUri&&data.tracks[idOf(trackUri)],albumId=args.albumId||known?.albumId||(trackUri&&trackUri===p?.data?.item?.uri?idOf(p.data.item.metadata?.album_uri):null);
           const contextUri=args.contextUri||(albumId?'spotify:album:'+albumId:trackUri);
           if(sp.Platform.PlayerAPI?.setRepeat)await sp.Platform.PlayerAPI.setRepeat(0);else if(p?.setRepeat)await p.setRepeat(0);
-          const options=trackUri&&trackUri!==contextUri?{skipTo:{uri:trackUri}}:{};
+          const skipTo={uri:trackUri};
+          if(contextUri?.startsWith('spotify:playlist:')&&args.playlistUid)skipTo.uid=args.playlistUid;
+          const options=trackUri&&trackUri!==contextUri?{skipTo}:{};
           value=p?.playUri?await p.playUri(contextUri,{},options)
             :await transport.need(sp.Platform.PlayerAPI,'play')({uri:contextUri},{},options);break;
         }

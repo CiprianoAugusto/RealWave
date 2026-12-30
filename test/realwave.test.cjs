@@ -651,3 +651,56 @@ test('cached album credits never stringify nested objects',()=>{
  const credits=require('node:vm').runInNewContext(ui.slice(ui.indexOf('function rwCredits('),ui.indexOf('function metadata('))+';rwCredits');
  assert.equal(credits({copyrights:[{text:{unknown:'ignore'}},{text:{copyright:'Label'}},{text:'[object Object]'}]}),'Label');
 });
+
+test('live album detection handles alternate editions, metadata and track evidence',()=>{
+ const {isLive,visibleAlbums}=require('../lib/listening-plan.cjs');
+ const {albumObject}=require('../spicetify/src/native.cjs');
+ for(const name of ['Live','Live Vol. II','Tokyo — LIVE!','Sessions [Live 1998]','Samba Ao Vivo','En directo','Live @ The Apollo','Banda_Live_II']){
+   assert.ok(isLive({name}),name);
+ }
+ for(const name of ['Alive','Olive','Long Live Rock','Live Forever','We Live Here'])assert.ok(!isLive({name}),name);
+ assert.ok(isLive({name:'One night',secondary_types:['Live']}));
+ assert.ok(isLive({tracks:{items:['A (Live)','B (Live)','C (Live)','D'].map(name=>({name}))}}));
+ const records=[{name:'Alive'},albumObject({uri:'spotify:album:'+artist(1).id,name:'At the theater',isLive:true})];
+ assert.equal(visibleAlbums(records,false).length,1);
+ assert.equal(visibleAlbums(records,true).length,2);
+});
+
+test('the player keeps the active playlist, duplicate track UID and pagination until the context changes',async t=>{
+ const id=artist(900).id,ctx='spotify:playlist:'+id,uri='spotify:track:'+artist(10).id;
+ const data={item:{uri,uid:'second',metadata:{title:'Song',album_title:'Record',album_uri:'spotify:album:'+artist(1).id}},context:{uri:ctx},index:{track:101}};
+ let play;
+ const sp={Player:{data,isPlaying:()=>true,playUri:(...args)=>{play=args;}},Platform:{PlaylistAPI:{
+   getContents:(context,{offset,limit})=>{
+     assert.equal(context,ctx);assert.equal(limit,100);assert.equal(offset,100);
+     return {totalLength:103,items:['first','second'].map(uid=>({uid,track:{uri,name:'Song'}})).concat({track:{uri:'spotify:episode:'+id}})};
+   },getMetadata:async()=>({name:'My list'})
+ }}};
+ const bridge=createBridge(sp,{Service,seed:{user}});t.after(()=>bridge.destroy());
+ const state=(await bridge.call('player')).value;
+ assert.equal(state.playlist.position,101);assert.equal(state.item.album.name,'Record');
+ const page=await bridge.call('playingPlaylistPage',{id,offset:100});
+ assert.ok(page.ok,page.error);assert.equal(page.value.name,'My list');assert.equal(page.value.next,null);
+ assert.deepEqual(page.value.tracks.map(t=>[t.playlistPosition,t.playlistUid]),[[100,'first'],[101,'second']]);
+ assert.ok((await bridge.call('play',{contextUri:ctx,trackUri:uri,playlistUid:'second'})).ok);
+ assert.equal(play[0],ctx);assert.deepEqual(play[2].skipTo,{uri,uid:'second'});
+ data.context.uri='spotify:user:someone:playlist:'+id;
+ assert.equal((await bridge.call('player')).value.playlist.id,id);
+ data.index={pageIndex:0,itemIndex:527};
+ assert.equal((await bridge.call('player')).value.playlist.position,527);
+ const calls=[];
+ sp.Platform.PlaylistAPI.getContents=(_,options)=>{
+   calls.push(options.offset);
+   const items=Array.from({length:100},(_,i)=>({uri,name:'Song',uid:options.offset+i===499?'second':String(options.offset+i)}));
+   return {items,totalLength:686};
+ };
+ const focused=await bridge.call('playingPlaylistPage',{id,offset:500,focus:true});
+ assert.ok(focused.ok,focused.error);
+ assert.equal(focused.value.offset,400);
+ assert.equal(focused.value.tracks[99].playlistUid,'second');
+ assert.equal((await bridge.call('playingPlaylistPage',{id,offset:500})).value.offset,500);
+ assert.deepEqual(calls,[500,400,500]);
+ data.context.uri=data.item.metadata.album_uri;
+ assert.equal((await bridge.call('player')).value.playlist,null);
+ assert.equal((await bridge.call('playingPlaylistPage',{id})).ok,false);
+});

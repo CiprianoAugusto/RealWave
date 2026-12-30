@@ -3,8 +3,8 @@ const rwText=require('../lib/language.cjs');
 
 const {Worker}=require('node:worker_threads'),{randomUUID,createHash}=require('node:crypto'),path=require('node:path');
 class GraphService {
-  constructor(db,{file,compute,now=()=>Date.now(),timeout=60000}={}){
-    this.db=db;this.file=file;this.compute=compute;this.now=now;this.timeout=timeout;this.jobs=new Map();this.pending=new Map();this.queue=[];this.running=false;
+  constructor(db,{file,compute,now=()=>Date.now(),timeout=60000,recommendationTimeout=timeout===60000?120000:timeout}={}){
+    this.db=db;this.file=file;this.compute=compute;this.now=now;this.timeout=timeout;this.recommendationTimeout=recommendationTimeout;this.jobs=new Map();this.pending=new Map();this.queue=[];this.running=false;
     db.db.exec(`CREATE TABLE IF NOT EXISTS graph_snapshots(id INTEGER PRIMARY KEY AUTOINCREMENT,account_id TEXT NOT NULL,cache_key TEXT NOT NULL,created_at INTEGER NOT NULL,payload TEXT NOT NULL);CREATE INDEX IF NOT EXISTS graph_snapshots_lookup ON graph_snapshots(account_id,cache_key,id DESC);`);
   }
   request(account,options={},force=false){
@@ -38,7 +38,7 @@ class GraphService {
   thread(account,options,mode='graph'){return new Promise((resolve,reject)=>{
     const worker=new Worker(path.join(__dirname,'graph-thread.cjs'),{workerData:{file:this.file,account,options,mode}});worker.mode=mode;let done=false;this.activeWorkers||=new Set();this.activeWorkers.add(worker);
     const finish=(error,value)=>{if(done)return;done=true;this.activeWorkers.delete(worker);clearTimeout(timer);worker.terminate().catch(()=>{});error?reject(error):resolve(value);};
-    const timer=setTimeout(()=>finish(Error(mode==='recommendations'?rwText("Refresh timed out. Try again."):rwText("Map timed out."))),this.timeout);timer.unref();
+    const timer=setTimeout(()=>finish(Error(mode==='recommendations'?rwText("Refresh timed out. Try again."):rwText("Map timed out."))),mode==='recommendations'?this.recommendationTimeout:this.timeout);timer.unref();
     worker.once('message',m=>m.ok?finish(null,m.value):finish(Error(mode==='recommendations'?rwText("Could not refresh suggestions. Try again."):rwText("Could not calculate connections."))));worker.once('error',finish);worker.once('exit',()=>{if(!done)finish(Error('Graph interrupted'));});
   });}
 }

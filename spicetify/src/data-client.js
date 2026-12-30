@@ -94,7 +94,7 @@ class RealWaveDataClient {
     if(!this.accountId||this.destroyed)return;
     if(this.discovery&&(!force||this.forcing))return this.discovery;
     const request=async()=>{
-      const feed=await this.request(force?'/v1/discover/refresh':'/v1/discover?accountId='+encodeURIComponent(this.accountId),force?{method:'POST',body:{accountId:this.accountId},timeout:90000}:{timeout:60000});
+      const feed=await this.request(force?'/v1/discover/refresh':'/v1/discover?accountId='+encodeURIComponent(this.accountId),force?{method:'POST',body:{accountId:this.accountId},timeout:150000}:{timeout:150000});
       if(this.destroyed||this.discovery!==work)return this.feed;
       if(feed.id!==this.feed?.id||feed.radarRevision!==this.feed?.radarRevision||feed.nextRefreshAt!==this.feed?.nextRefreshAt||feed.playlistRevision!==this.feed?.playlistRevision)
         RealWaveViewCache.append(this.accountId,'feed-v10',feed).catch(()=>{});

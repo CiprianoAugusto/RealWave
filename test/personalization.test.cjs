@@ -155,3 +155,59 @@ test('the support dialog bundles both donation codes, works in both languages an
    assert.equal(focus,true);
  }
 });
+
+test('manual controls share one cap, with room for other supported styles',()=>{
+ const {select}=require('../backend/selection.cjs');
+ const make=(genre,n=12)=>Array.from({length:n},(_,i)=>({id:genre+i,genres:[genre]}));
+ const mix=[{name:'pagode',percent:100}],sub=make('pagode'),ref=make('soul').map(a=>({...a,referenceScores:{soul:.8}})),other=make('k pop');
+ const counts=picks=>['reference','subgenre','listening'].map(source=>picks.filter(a=>a.recommendationSource===source).length);
+ const all=[...sub,...ref,...other];
+ const both=select(all,{mix,references:true},10);
+ assert.deepEqual(counts(both),[3,3,4]);
+ assert.ok(both.filter(a=>a.recommendationSource==='listening').every(a=>a.genres.includes('k pop')));
+ assert.deepEqual(counts(select(all,{mix},12)),[0,7,5]);
+ assert.deepEqual(counts(select(all,{references:true},10)),[6,0,4]);
+ assert.deepEqual(counts(select([...sub,...other],{mix,references:true},10)),[0,6,4]);
+ assert.deepEqual(counts(select([sub[0],...other],{mix},10)),[0,1,9]);
+ assert.deepEqual(select(all,{},10),all.slice(0,10));
+ for(let size=1;size<=all.length;size++){
+   const picks=select(all,{mix,references:true},size);
+   assert.equal(picks.length,size);assert.equal(new Set(picks.map(a=>a.id)).size,size);
+   assert.ok(picks.filter(a=>a.recommendationSource!=='listening').length<=size*.6);
+ }
+ const manualOnly=sub.map(a=>({...a,automaticEligible:false}));
+ assert.equal(select(manualOnly,{mix},10).length,0);
+ assert.deepEqual(counts(select([...manualOnly,other[0],other[1]],{mix},10)),[0,3,2]);
+});
+
+test('subgenre settings leave five of twelve discovery slots for listening',t=>{
+ const {db,tag}=setup(t,snapshot);
+ tag(1,'pagode');tag(2,'k-pop');
+ for(let i=10;i<40;i++)tag(i,i<25?'pagode':'k-pop');
+ db.run('INSERT INTO taste_preferences VALUES(?,?,?,?)','manual',account,JSON.stringify({referenceArtistIds:[],mixVersion:2,mix:[{name:'pagode',percent:100}]}),Date.now());
+ const {weeklyMix}=R.generate(db,account);
+ assert.equal(weeklyMix.length,12);
+ assert.equal(weeklyMix.filter(a=>a.recommendationSource==='subgenre').length,7);
+ assert.equal(weeklyMix.filter(a=>a.genres.some(g=>nav.styleKey(g)==='k pop')).length,5);
+});
+
+test('personal feedback credits only subsequent plays, follows and active saves on the same account',t=>{
+ const {db,tag}=setup(t,snapshot),now=Date.now(),at=now-2*R.DAY;
+ tag(1,'pagode');tag(2,'k-pop');const id=tag(3,'pagode');tag(4,'k-pop');
+ const remember=require('../backend/curation.cjs').remember;
+ const rec=n=>({...artist(n),spotify_id:artist(n).id});
+ for(const section of ['weeklyMix','newArtists'])remember(db,account,'batch',section,[rec(3),rec(4)],'artist',at);
+ const play=(n,when,ms,accountId=account)=>db.history({accountId,trackId:artist(100+n).id,artists:[artist(n)],startedAt:when,listenedMs:ms});
+ play(3,at-1,60000);play(4,at+100,29999);play(4,at+200,60000,'other');
+ const report=()=>R.buildModel(db,account,now).tasteProfile.diagnostics.feedback;
+ assert.equal(report().played,0);
+ play(3,at+100,30000);play(3,at+50000,60000);
+ db.run('INSERT INTO followed_events VALUES(?,?,?,?,?)','follow',account,id,1,at+300);
+ const save=(key,n,status='planned')=>db.run('INSERT INTO listening_items VALUES(?,?,?,?,?,?,?,?)',key,n,account,'recommendations',JSON.stringify({type:'track',id:artist(100+n).id,artistId:artist(n).id}),status,'',at+400);
+ save('saved',3);save('edit',3);save('discarded',4);save('archived',4,'archived');
+ const stats=report();
+ assert.deepEqual([stats.suggestions,stats.played,stats.followed,stats.saved,stats.listenLater],[2,1,1,1,1]);
+ assert.ok(stats.influence>0&&stats.influence<=.25);
+ assert.equal(R.buildModel(db,'other',now).tasteProfile.diagnostics.feedback.suggestions,0);
+ assert.equal(R.buildModel(db,account,now+91*R.DAY).tasteProfile.diagnostics.feedback.influence,0);
+});

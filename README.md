@@ -6,13 +6,13 @@ Followed a jazz artist years ago and spent this month playing K-pop? Your next r
 
 RealWave is free to download. It’s an independent project built with [Spicetify](https://spicetify.app/). It uses Spotify for playback and leaves Spotify’s own recommendation system unchanged. You can **connect ChatGPT to improve music research and review recommendations**.
 
-## Download RealWave 0.18.1
+## Download RealWave 0.19.0
 
 | Computer | Installer | Installation |
 | --- | --- | --- |
-| Mac with an Intel processor | [Mac Intel DMG](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.18.1/RealWave-Mac-Intel-0.18.1.dmg) | Drag RealWave into Applications. |
-| Mac with an Apple chip | [Apple Silicon DMG](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.18.1/RealWave-Mac-Apple-Silicon-0.18.1.dmg) | Drag RealWave into Applications. |
-| Windows x64 | [Windows Setup EXE](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.18.1/RealWave-Setup-0.18.1.exe) | Run Setup to install RealWave for your account and add it to the Start menu. |
+| Mac with an Intel processor | [Mac Intel DMG](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.19.0/RealWave-Mac-Intel-0.19.0.dmg) | Drag RealWave into Applications. |
+| Mac with an Apple chip | [Apple Silicon DMG](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.19.0/RealWave-Mac-Apple-Silicon-0.19.0.dmg) | Drag RealWave into Applications. |
+| Windows x64 | [Windows Setup EXE](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.19.0/RealWave-Setup-0.19.0.exe) | Run Setup to install RealWave for your account and add it to the Start menu. |
 
 On a Mac, check **Apple menu → About This Mac**. The Mac app has a local ad hoc signature and no Apple notarization. The Windows installer is unsigned. Your system may warn you or block the launch. Download only from this repository and check the SHA-256 digest on the release page.
 
@@ -31,7 +31,11 @@ RealWave builds an individual profile from followed artists, liked tracks, saved
 
 RealWave compares artist metadata, learns which styles frequently appear together and uses artist similarity links. It filters known artists and previous plays from the discovery mix when it has that information. Hover over a recommended artist to see a matching artist or a curator’s explanation when available. Genre families organize the music map. They do not define a fixed list of styles you must like.
 
-- **Discover** shows a personal mix, releases and artists to revisit. The automatic mix balances the styles supported by your data. Set up to five subgenre weights or artist references in Settings. Return to automatic mode whenever you want.
+- **Discover** shows a personal mix, releases and artists to revisit. The automatic mix balances the styles supported by your data. In Settings, choose up to five subgenres and five reference artists. Together they guide at most 60% of a personal selection. With both controls active the target is roughly 30% each. A single control can use the full 60%. Slider percentages divide the subgenre share only. With neither control set, the entire mix is automatic.
+- **Automatic picks** use your listening, library and follows. RealWave looks for other styles you enjoy before filling gaps with familiar styles. In a set of 12, up to seven picks follow your settings and at least five use your profile. The same style can appear in both groups. Global Radar keeps its separate weekly schedule.
+- **Feedback** stays local. Over a rolling 90 days, RealWave compares suggestions with subsequent plays of at least 30 seconds, follows and Listen Later saves within 21 days. Recent saves also help it spot emerging interests. Repeated actions have limited influence. Ignoring a pick does not count as a dislike.
+- **Expanded player** shows the current playlist and its tracks during playlist playback. The artwork, lyrics and credits still belong to the playing song. Album playback keeps the album track list.
+- **Show live albums** controls live releases in browsing and recommendations. The filter uses catalog labels, titles and track information when available. You can still play a live track from a playlist.
 - **Music map** connects artists and styles in your library.
 - **Listen Later** lets you save music, set weekly goals and track your progress.
 - **Recommendation history** keeps earlier suggestions available.

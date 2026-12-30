@@ -43,7 +43,7 @@
     return `<section class="panel rw-settings-card">
       <p class="eyebrow">${rwText("MUSIC PREFERENCES")}</p>
       <div class="section-head"><h2>${rwText("Your discovery preferences")}</h2><span class="badge" id="rwTasteCount" aria-live="polite">${rwTasteDraft.length} ${rwText("of 5")}</span></div>
-      <p>${rwText("Choose up to five reference artists. RealWave favors artists similar to your choices within each relevant subgenre while keeping the percentages you set.")}</p>
+      <p>${rwText("Choose up to five artists. With both controls set, about 30% of picks follow your references and 30% follow your subgenres. Either can guide up to 60% on its own. Leave both empty for a fully automatic mix.")}</p>
       ${!rwTaste?rwSpinner():`<form id="rwTasteForm" class="form">
         <div class="rw-taste-fields">
           <div><label for="rwTasteQuery">${rwText("Find artist")}</label>

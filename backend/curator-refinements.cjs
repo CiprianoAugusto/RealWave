@@ -36,6 +36,8 @@ function playlistRevision(db,account){
 function playlistGroups(db,account,local=[],only=null,{allowDescribed=false}={}){
  const lists=only?[owned(db,account,only)].filter(Boolean):db.all('SELECT * FROM playlists WHERE account_id=? AND owner_id=? ORDER BY updated_at DESC,id',account,account);
  const edition=require('./renewal.cjs').latest(db,account)?.created_at||0;
+ const pref=require('./preferences.cjs').read(db,account);
+ const policy={mix:pref.mix,references:!!pref.referenceArtistIds?.length};
  const fallback=new Map(local.map(group=>[group.playlist.id,group])),out=[];
  const {signature}=require('./playlist-intent.cjs'),{recordingKey}=require('./recommend.cjs');
  for(const p of lists){
@@ -55,9 +57,9 @@ function playlistGroups(db,account,local=[],only=null,{allowDescribed=false}={})
        const t=db.get('SELECT * FROM tracks WHERE id=?',pick.id);
        if(!t||!candidates.has(t.id))continue;
        const native=parse(db.get('SELECT payload FROM track_resolutions WHERE source_id=? ORDER BY rowid DESC LIMIT 1',t.id)?.payload);
-       items.push({...t,...native,id:t.id,genres:candidates.get(t.id).genres||[],artistIds:db.all('SELECT artist_id FROM track_artists WHERE track_id=?',t.id).map(a=>a.artist_id)});
+       items.push({...t,...native,id:t.id,genres:candidates.get(t.id).genres||[],referenceScores:candidates.get(t.id).referenceScores,artistIds:db.all('SELECT artist_id FROM track_artists WHERE track_id=?',t.id).map(a=>a.artist_id)});
      }
-     group={intent:review.intent,genres:[],tracks:approved(items,review),reviewed:true,signature:current};
+     group={intent:review.intent,genres:[],tracks:require('./selection.cjs').select(approved(items,review,items.length),policy,3),reviewed:true,signature:current};
    }else if(seed&&!seed.reviewed&&!b?.description&&(!p.description||allowDescribed)&&(!seed.signature||seed.signature===current)){
      group={...seed,reviewed:false};
    }

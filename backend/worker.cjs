@@ -50,7 +50,10 @@ class Worker {
         const artist=this.db.get('SELECT * FROM artists WHERE id=?',id);
         if(artist)this.providers.queueArtist(artist,3);
       }
-      for(const row of model.tasteProfile.mixSettings||[])if(row.percent)genres.set(row.name,row.percent/100);
+      if(model.policy.mix?.length){
+        for(const [g,w] of genres)genres.set(g,w*.4);
+        for(const {name,percent} of model.policy.mix)if(percent)genres.set(name,(genres.get(name)||0)+.6*percent/100);
+      }
       // Check promising discoveries in small batches, independently of library refresh.
       const prospects=model.artists.filter(a=>a.mbid&&!model.known(a.id)&&!model.observed(a.id)&&model.ready(a.id)&&model.affinity(a.id)>0)
         .sort((a,b)=>model.affinity(b.id)-model.affinity(a.id)).slice(0,400);
