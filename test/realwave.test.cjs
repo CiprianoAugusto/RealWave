@@ -51,15 +51,15 @@ test('native pages reject partial data and account mismatches',async t=>{
  account='b';assert.equal((await check()).ok,false);
  assert.equal(bridge.service.d.artists[artist(1).id].followed,false);
 });
-test('client retries respect pause and coalesce concurrent calls',async()=>{
+test('library scans continue during an AI pause and coalesce concurrent calls',async()=>{
  let reads=0,scans=0;
  const client=new Client({}, {call:async()=>{reads++;return {ok:true,value:{}};}});
  Object.assign(client,{accountId:'a',status:{online:true,settings:{}},libraryStatus:{checkedAt:Date.now()},request:async()=>({}),sync:async()=>{scans++;}});
  await Promise.all([client.checkLibrary(),client.checkLibrary()]);assert.equal(reads,1);
  client.lastFollowCheck-=601000;await client.checkLibrary();assert.equal(reads,2);
  client.libraryStatus.checkedAt-=7*3600000;client.status.settings.activityPaused=true;
- await client.checkLibrary();assert.equal(scans,0);
- client.status.settings.activityPaused=false;await client.checkLibrary();assert.equal(scans,1);
+ await client.checkLibrary();assert.equal(scans,1);
+ client.status.settings.activityPaused=false;await client.checkLibrary();assert.equal(scans,2);
 });
 test('local refresh and late review do not block the next cycle',t=>{
  const db=setup(t);let now=Date.now(),configured=false;
@@ -477,7 +477,7 @@ test('distribution excludes the local profile',()=>{
  assert.ok(!code.includes('/Users/'));
 });
 
-test('pausing sync still permits fresh searches, followed artist albums and playback',async t=>{
+test('pausing AI still permits fresh searches, followed artist albums and playback',async t=>{
  const id=artist(1).id,album={uri:'spotify:album:'+artist(2).id,name:'Studio album'};
  const profile={uri:'spotify:artist:'+id,profile:{name:'Test artist'},discography:{albums:{totalCount:1,items:[album]}}};
  let played,queries=[];
@@ -489,7 +489,7 @@ test('pausing sync still permits fresh searches, followed artist albums and play
  const bridge=createBridge(sp,{Service,seed:{user,artists:{[id]:artist(1)}}});t.after(()=>bridge.destroy());
  const call=async(action,args)=>{const r=await bridge.call(action,args);assert.equal(r.ok,true,r.error);return r.value;};
  await call('setActivity',{paused:true});
- for(const action of ['sync','readFollowed','scanPlaylist'])assert.equal((await bridge.call(action,{accountId:'a'})).ok,false);
+ await call('diagnose');
  assert.equal((await call('search',{q:'Test artist',type:'artist'})).items[0].id,id);
  const view=await call('artist',{id});assert.equal(view.artist.followed,true);
  assert.equal(view.albums[0].uri,album.uri);
@@ -509,24 +509,24 @@ test('paused client allows manual settings and library access while suspending r
  client.status={online:true,settings:{activityPaused:true}};
  for(const path of ['chatgpt/status','chatgpt/login','chatgpt/models','chatgpt/configure','artist','album/info','observe','history','library/following'])
   await client.request('/v1/'+path+'?accountId=a');
- for(const path of ['ai/curate','curator/retry','library/check','graph/expand','import/tracks','artists/pending','releases/pending','discover/refresh'])
-  await assert.rejects(client.request('/v1/'+path+'?accountId=a'),/paused/);
- assert.equal(requests.length,9);
+ for(const path of ['library/check','graph/expand','import/tracks','artists/pending','releases/pending','discover/refresh'])
+  await client.request('/v1/'+path,{method:'POST'});
+ for(const path of ['ai/curate','curator/retry','curator/profile'])
+  await assert.rejects(client.request('/v1/'+path,{method:'POST'}),/paused/);
+ assert.equal(requests.length,15);
 });
 
-test('a pause interrupts background requests without cancelling interactive account access',async()=>{
- const calls=[];
- const context={module:{},require:id=>id==='node:async_hooks'?require(id):x=>x,AbortController,AbortSignal,setTimeout,clearTimeout,
-  fetch:async(name,options)=>{calls.push(name);return options.signal;}};
+test('a pause interrupts only AI generation',async()=>{
+ const context={module:{},require:()=>x=>x,AbortController};
  require('node:vm').runInNewContext(require('node:fs').readFileSync(path.join(__dirname,'../backend/activity.cjs'),'utf8'),context);
  const activity=context.module.exports,settings={activityPaused:false};
  activity.install(()=>settings);
- const work=await context.fetch('work'),manual=new AbortController();
- const account=activity.interactiveAccount(async()=>{await Promise.resolve();return context.fetch('models',{signal:manual.signal});});
+ const pending=activity.generate(signal=>new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(signal.reason))));
  settings.activityPaused=true;activity.pause();
- assert.equal(work.aborted,true);assert.equal((await account).aborted,false);
- await assert.rejects(context.fetch('work'),/paused/);
- assert.deepEqual(calls,['work','models']);
+ await assert.rejects(pending,/paused/);
+ await assert.rejects(activity.generate(()=>true),/paused/);
+ settings.activityPaused=false;
+ assert.equal(await activity.generate(()=>true),true);
 });
 
 test('model reload exposes failures, preserves saved model and retries explicitly',async()=>{
@@ -573,7 +573,7 @@ test('a delayed playlist scan cannot block an interactive catalog request',async
  const completedBeforeScan=finished;
  gate.resolve({});await Promise.all([scan,lookup]);
  assert.equal(completedBeforeScan,true);
- await assert.rejects(transport.request('/me/tracks?rwSync=123&offset=200',async()=>({})),/paused|pausada/);
+ assert.equal(await transport.request('/me/tracks?rwSync=123&offset=200',async()=>42),42);
 });
 
 test('artist search keeps followed results on failure and ignores stale replies',async()=>{
@@ -592,4 +592,62 @@ test('artist search keeps followed results on failure and ignores stale replies'
  pending[2].resolve({items:[artist,{name:'Another',id:'b'}]});await latest;
  pending[1].reject(Error('late error'));await stale;
  assert.equal(output.innerHTML,'Ártist Local,Another');
+});
+
+
+test('a three-day edition replaces twelve essential albums before reusing old ones',t=>{
+ const db=setup(t),r=require('../backend/renewal.cjs'),now=Date.now();
+ const pool=Array.from({length:30},(_,i)=>({id:'local:'+i,spotify_id:artist(i+120).id,artist_id:'a'+i,name:'Album '+i,score:5,votes:40}));
+ const model={library:[],members:new Set(),lastPlayed:new Map(),genres:new Map(),affinity:()=>1};
+ const first=r.albums(db,'a',pool,model,now);
+ remember(db,'a','one','worthy',first,'album',now);
+ const next=r.albums(db,'a',pool,model,now+3*DAY);
+ assert.equal(next.length,12);assert.ok(!next.some(a=>first.some(b=>b.id===a.id)));
+ assert.equal(r.albums(db,'a',pool.slice(0,5),model,now+3*DAY).length,5);
+ assert.deepEqual(r.albums(db,'b',pool,model,now+3*DAY),first);
+});
+test('AI pause keeps a local cycle, cadence changes reuse the original anchor and Radar has its own week',t=>{
+ const db=setup(t),R=require('../backend/recommend.cjs'),radar=require('../backend/radar-carousel.cjs');
+ let now=+new Date(2026,11,21,12),start=now,days=7;
+ const curator=new Curator(db,{status:()=>({configured:true,musicAccountId:'a',webSearch:true})},{now:()=>now,settings:()=>({cadenceDays:days,activityPaused:true})});
+ curator.stop();
+ R.saveRun(db,{...R.generate(db,'a',{now,persist:false}),nextRefreshAt:now+7*DAY});
+ const first=curator.feed('a'),week=radar.weekId(now);days=3;now+=2*DAY;
+ assert.equal(curator.feed('a').id,first.id);assert.equal(curator.feed('a').nextRefreshAt,start+3*DAY);
+ now+=DAY;assert.notEqual(curator.feed('a').id,first.id);
+ assert.equal(radar.weekId(now),week);assert.notEqual(radar.weekId(now+4*DAY),week);
+ assert.equal(db.get('SELECT COUNT(*) n FROM curator_tasks').n,0);
+});
+
+test('manager distinguishes an unsupported build, a verified legacy client and future builds',()=>{
+ const {compatibility,compare,issue,fault}=require('../installer/manager.cjs');
+ const mac={platform:'darwin',arch:'x64',osMajor:20,spotify:'1.2.66.447'};
+ assert.equal(compatibility(mac),'legacy-ok');
+ assert.equal(compatibility({...mac,spotify:'1.2.65.100'}),'unsupported');
+ assert.equal(compatibility({...mac,spotify:'1.3.9.99'}),'legacy-os');
+ assert.equal(compatibility({...mac,osMajor:24,arch:'arm64',spotify:'1.3.9.99'}),'reference');
+ assert.equal(compatibility({platform:'win32',arch:'x64',osMajor:10,spotify:'1.3.14.3042'}),'unverified');
+ assert.ok(compare('0.18.10','0.18.9')>0);
+ const url=new URL(issue({...mac,status:'reference',token:'nonpublic',account:'personal@example.com',path:'/private/folder'},fault(Error('private failure detail'))));
+ assert.equal(url.pathname,'/CiprianoAugusto/RealWave/issues/new');
+ assert.ok(url.searchParams.get('body').includes(mac.spotify));
+ assert.doesNotMatch(decodeURIComponent(url.href),/nonpublic|personal@example|private.failure|folder|example\.com/i);
+});
+test('spotlight gives new releases a turn before reusing a higher ranked previous pick',()=>{
+ const albums=['old','a','b','c'].map(id=>({id,artist_id:id}));
+ const db={all:()=>[],get:(_,id)=>({listeners:id==='old'?1000:10})};
+ assert.deepEqual(require('../backend/insights.cjs').spotlight(db,albums,0,a=>a.id==='old').map(a=>a.id),['a','b','c']);
+});
+
+test('Spotify copyright structures produce readable strings or no row',()=>{
+ const {albumObject}=require('../spicetify/src/native.cjs');
+ assert.equal(albumObject({copyright:{unknown:{}}}).copyrights,undefined);
+ assert.deepEqual(albumObject({copyright:{copyright:'Publisher',phonographicCopyright:'Recording'}}).copyrights,[{text:'Publisher'},{text:'Recording'}]);
+ assert.deepEqual(albumObject({copyrights:[{text:'Credit'}],copyright:'Credit'}).copyrights,[{text:'Credit'}]);
+});
+
+test('cached album credits never stringify nested objects',()=>{
+ const ui=require('node:fs').readFileSync(require.resolve('../ui/app.js'),'utf8');
+ const credits=require('node:vm').runInNewContext(ui.slice(ui.indexOf('function rwCredits('),ui.indexOf('function metadata('))+';rwCredits');
+ assert.equal(credits({copyrights:[{text:{unknown:'ignore'}},{text:{copyright:'Label'}},{text:'[object Object]'}]}),'Label');
 });

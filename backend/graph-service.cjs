@@ -35,7 +35,7 @@ class GraphService {
     finally{this.pending.delete(job.key);this.running=false;for(const [id,j] of this.jobs)if(this.jobs.size>32&&['complete','failed'].includes(j.status)&&id!==job.id)this.jobs.delete(id);setImmediate(()=>this.tick());}
   }
   pause(){for(const worker of this.activeWorkers||[])if(worker.mode!=='graph')worker.terminate().catch(()=>{});}
-  thread(account,options,mode='graph'){if(mode!=='graph'&&require('./config.cjs').settings().activityPaused)return Promise.reject(Error(rwText("RealWave activity paused.")));return new Promise((resolve,reject)=>{
+  thread(account,options,mode='graph'){return new Promise((resolve,reject)=>{
     const worker=new Worker(path.join(__dirname,'graph-thread.cjs'),{workerData:{file:this.file,account,options,mode}});worker.mode=mode;let done=false;this.activeWorkers||=new Set();this.activeWorkers.add(worker);
     const finish=(error,value)=>{if(done)return;done=true;this.activeWorkers.delete(worker);clearTimeout(timer);worker.terminate().catch(()=>{});error?reject(error):resolve(value);};
     const timer=setTimeout(()=>finish(Error(mode==='recommendations'?rwText("Refresh timed out. Try again."):rwText("Map timed out."))),this.timeout);timer.unref();

@@ -52,7 +52,7 @@ const code=[
   'const RealWaveNative=(()=>{const module={exports:{}};'+native+';return module.exports;})();',
   'const RealWaveModel=(()=>{const module={exports:{}};'+model+';return module.exports;})();',
   'const RealWaveService=(()=>{const Cache=RealWaveNative.MemoryCache,DAY=86400000,randomUUID=()=>crypto.randomUUID();const {track,profile,rank,key}=RealWaveModel;const module={exports:{}};'+service+';return module.exports.Service;})();',
-  'const REALWAVE_HTML=rwText.portuguese?'+JSON.stringify(html)+':'+JSON.stringify(englishHtml)+';',
+  'const REALWAVE_HTML=()=>rwText.portuguese?'+JSON.stringify(html)+':'+JSON.stringify(englishHtml)+';',
   'const REALWAVE_CSS='+JSON.stringify(css)+';',
   'const REALWAVE_SEED='+JSON.stringify(seed)+';',
   'const REALWAVE_DATA_CONNECTION='+JSON.stringify(dataConnection)+';',

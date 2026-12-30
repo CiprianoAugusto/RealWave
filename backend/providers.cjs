@@ -17,7 +17,7 @@ class Providers {
       const state=this.db.get('SELECT * FROM provider_state WHERE source=?',source),now=this.now();
       if(state?.pause_until>now)throw Object.assign(Error(rwText("Source paused.")),{retryAt:state.pause_until,status:429});
       const delay=(state?.last_started||0)+waits[source]-now;if(delay>0)await sleep(delay);
-      if(this.settings().activityPaused)throw Object.assign(Error(rwText("RealWave activity paused.")),{retryAt:this.now()+60000});
+
       const url=new URL(path,root[source]);
       url.search=new URLSearchParams({...params,...(source==='musicbrainz'?{fmt:'json'}:{})});
       this.db.run('INSERT INTO provider_state(source,last_started) VALUES(?,?) ON CONFLICT(source) DO UPDATE SET last_started=excluded.last_started',source,this.now());

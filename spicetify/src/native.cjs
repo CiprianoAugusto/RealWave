@@ -51,8 +51,10 @@ function albumObject(value) {
   if (a.isLive===true||a.is_live===true||a.live===true) result.live=true;
   if (a.secondary_types||a.secondaryTypes) result.secondary_types=a.secondary_types||a.secondaryTypes;
   if (a.label) result.label = typeof a.label === 'string' ? a.label : a.label.name;
-  if (a.copyright) result.copyrights = [{text:a.copyright.text || a.copyright}];
-  if (a.copyrights) result.copyrights = itemsOf(a.copyrights);
+  const credits = [...itemsOf(a.copyrights),...itemsOf(a.copyright),a.copyright];
+  const lines = credits.flatMap(c=>[typeof c==='string'?c:c?.text,c?.copyright,c?.phonographicCopyright])
+    .filter(t=>typeof t==='string'&&t.trim());
+  if(lines.length) result.copyrights = [...new Set(lines)].map(text=>({text}));
   if (a.external_ids) result.external_ids = a.external_ids;
   return result;
 }
@@ -80,14 +82,12 @@ function createTransport(sp, {cache, getData, notify, now=Date.now}) {
   async function request(label, fn, ttl=7*DAY, force=false) {
     const key='native:'+label, cached=cache.get(key);
     if (!force && cached.found) return cached.value;
-    // Library scans are pausable. Spotify playback and catalog reads are interactive.
+    // Library scans have a separate queue. Spotify playback and catalog reads are interactive.
     const scan=/^library\/|[?&]rw(?:Scan|Sync)=/.test(label);
-    if(scan&&getData().realwaveActivityPaused)throw Error(rwText("RealWave activity paused."));
     if (pending.has(key)) return pending.get(key);
     if (retryAt>now()) throw Object.assign(Error(rwText("Spotify paused requests. Your local library remains available.")),{status:429,retryAt});
     const lane=scan?'scan':'catalog';
     const work=queues[lane].then(async()=>{
-      if(scan&&getData().realwaveActivityPaused)throw Error(rwText("RealWave activity paused."));
       if(retryAt>now())throw Object.assign(Error(rwText("Spotify paused requests.")),{status:429,retryAt});
       try {
         // A native callback that never settles must not block the whole queue.
@@ -366,8 +366,6 @@ function createBridge(sp, {Service, seed={}, restored, persist=()=>{}, now=Date.
   async function call(action,args={}){
     try{
       const p=sp.Player;let value;
-      if(data.realwaveActivityPaused&&['sync','readFollowed','scanPlaylist','enrich'].includes(action))
-        throw Error(rwText("RealWave activity paused."));
       switch(action){
         case 'readFollowed':{
           const user=await transport.api('/me',{force:true});

@@ -28,5 +28,5 @@ const ready=setInterval(()=>{
     if(event.altKey&&event.shiftKey&&event.code==='KeyW'&&!event.repeat){event.preventDefault();toggle();}
   });
   toggle();
-  try{new sp.Menu.Item('RealWave',false,toggle).register();}catch{/* Atalho disponível mesmo sem Menu. */}
+  try{new sp.Menu.Item('RealWave',false,toggle).register();}catch{/* Keyboard shortcut stays available without the menu. */}
 },350);

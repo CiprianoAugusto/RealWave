@@ -97,11 +97,15 @@ test('the portable extension loads in both locales without a private connection'
  assert.ok(source.includes(marker));
  for(const [language,tab,group] of [['pt-BR','Descobrir','Música brasileira'],['en-US','Discover','Brazilian music'],['ja-JP','Discover','Brazilian music']]){
    const context={navigator:{language},setInterval:()=>0,URL,TextEncoder,Intl};
-   vm.runInNewContext(source.replace(marker,'globalThis.check={html:REALWAVE_HTML,nav:RealWaveGenres,connection:REALWAVE_DATA_CONNECTION,translate:rwText};'+marker),context);
+   vm.runInNewContext(source.replace(marker,'globalThis.check={html:REALWAVE_HTML(),render:REALWAVE_HTML,nav:RealWaveGenres,connection:REALWAVE_DATA_CONNECTION,translate:rwText};'+marker),context);
    const {html,nav,connection,translate}=context.check;
    assert.ok(html.includes('>'+tab+'<'));
    assert.equal(nav.family('pagode'),group);
    assert.equal(connection,null);
+   for(const [mode,caption] of [['pt','Descobrir'],['en','Discover'],['auto',tab]]){
+     translate.select(mode);
+     assert.ok(context.check.render().includes('>'+caption+'<'));
+   }
    assert.equal(translate('Your discovery mix'),language==='pt-BR'?'Seu mix de descobertas':'Your discovery mix');
    assert.match(require('../backend/curator-prompts.cjs').instructions('review',language),new RegExp('in '+(language==='pt-BR'?'Brazilian Portuguese':'English')));
  }

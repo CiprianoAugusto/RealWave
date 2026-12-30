@@ -3,7 +3,8 @@ const rwText=require('../lib/language.cjs');
 
 const {norm,parse,json}=require('./database.cjs');
 const {randomUUID,createHash}=require('node:crypto');
-const DAY=86400000,VERSION='realwave-graph-10';
+const DAY=86400000,VERSION='realwave-graph-11';
+const renewal=require('./renewal.cjs');
 const {distribute}=require('../lib/genre-navigation.cjs');
 const sum=a=>a.reduce((n,v)=>n+v,0);
 const recordingKey=t=>t.isrc || norm(t.name).replace(/\b(remastered?|remaster)\s*\d*/g,'').trim()+'|'+norm(t.artist_name);
@@ -122,6 +123,8 @@ function playlistRecommendations(db,accountId,playlistId,model,limit=8){
     candidates.push({...t,...(native?{spotify_id:native.spotify_id,duration_ms:native.duration_ms,image:native.image,album_spotify_id:native.album_spotify_id,album_name:native.album_name}:{}),artistIds:ids,genres:gs,score:style*(hasIntent?.75:.65)+(familiar ? .2 : 0)+personal*.1+popularity*.05,evidence:{genres:gs.filter(g=>topGenres.includes(g)),sameArtist:familiar,popularityRank:t.popularity_rank,listeners:t.listeners,source:t.source,url:t.source_url}});
   }
   candidates.sort((a,b)=>b.score-a.score);
+  const recent=renewal.previous(db,accountId,'playlist:'+(playlist.spotify_id||playlist.id),model?.editionAt||Date.now());
+  candidates.sort((a,b)=>Number(recent(a))-Number(recent(b)));
   const picked=[],recordings=new Set(),perArtist=new Map();for(const t of candidates){if(recordings.has(recordingKey(t)))continue;const id=t.artistIds[0]||t.artist_name;if((perArtist.get(id)||0)>=(hasIntent&&limit>3?8:2))continue;perArtist.set(id,(perArtist.get(id)||0)+1);recordings.add(recordingKey(t));picked.push(t);if(picked.length===limit)break;}
   return {playlist:{id:playlist.spotify_id||playlist.id,name:playlist.name,image:playlist.image},signature:require('./playlist-intent.cjs').signature(db,accountId,playlistId),genres:topGenres,tracks:picked};
 }
@@ -139,8 +142,9 @@ function chooseSections(pools,mixSettings,reserved=[]){
   return result;
 }
 function generate(db,accountId,{now=Date.now(),cadenceDays=4,force=false,persist=true}={}){
-  const previous=db.get('SELECT id,algorithm_version,expires_at FROM recommendation_runs WHERE account_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1',accountId);
-  if(previous&&previous.algorithm_version===VERSION&&!force&&previous.expires_at>now)return parse(db.get('SELECT payload FROM recommendation_runs WHERE id=?',previous.id).payload);
+  const previous=renewal.latest(db,accountId);
+  if(previous&&previous.algorithm_version===VERSION&&!force&&renewal.expires(previous,cadenceDays)>now)
+    return {...parse(db.get('SELECT payload FROM recommendation_runs WHERE id=?',previous.id).payload),nextRefreshAt:renewal.expires(previous,cadenceDays)};
   const revision=db.get('SELECT MAX(fetched_at) n FROM source_records').n||0;
   const preferenceState=require('./preferences.cjs').read(db,accountId),preferenceRevision=preferenceState.revision,referenceSignature=preferenceState.referenceArtistIds.map(id=>[id,db.genres(id,accountId).map(g=>[g.name_key,g.weight,g.sources])]);
   const followedSignature=createHash('sha256').update(db.followedArtists(accountId).map(a=>a.id).sort().join('|')+'|'+(db.get('SELECT MAX(rowid) n FROM artist_overrides WHERE account_id=?',accountId).n||0)).update('|preferences:'+preferenceRevision+'|references:'+JSON.stringify(referenceSignature)).digest('hex');
@@ -163,15 +167,19 @@ function generate(db,accountId,{now=Date.now(),cadenceDays=4,force=false,persist
   const niche=arrange(rotate(ranked.filter(a=>!m.known(a.id)&&!m.observed(a.id)&&measured.has(a.id)&&a.listeners>0&&a.listeners<50000).sort((a,b)=>b.affinity-a.affinity||a.listeners-b.listeners),cost,100).map(a=>({...a,evidence:{type:'smaller_audience',listeners:a.listeners,source:'listenbrainz'}})),150);
   const live=require('./weekly-listening.cjs').showLive(db,accountId);
   const acclaimedPool=db.all("SELECT * FROM albums WHERE ((source='audiodb' AND score>=8) OR (source<>'audiodb' AND score>=4)) AND votes>=5 ORDER BY score DESC,votes DESC").filter(a=>(live||!require('../lib/listening-plan.cjs').isLive(a))&&m.affinity(a.artist_id)>0&&!m.known(a.artist_id)&&!m.observed(a.artist_id)&&!m.reference.isReference(m.byId.get(a.artist_id))).map(a=>({...a,artist:m.candidate(m.byId.get(a.artist_id)),evidence:{type:'community_rating',score:a.score,scale:a.source==='audiodb'?10:5,votes:a.votes,source:a.source,url:a.source_url}}));
-  m.rotationCost=cost;
-  const acclaimed=require('./discovery.cjs').diverseAlbums(acclaimedPool,m,60);
+  m.rotationCost=cost;m.editionAt=now;
+  const wasWorthy=renewal.previous(db,accountId,'worthy',now);
+  const acclaimed=require('./discovery.cjs').diverseAlbums(acclaimedPool,{...m,rotationCost:a=>wasWorthy(a)?100:cost(a)},60);
   const playlists=[];for(const p of db.all('SELECT * FROM playlists WHERE account_id=? AND owner_id=? ORDER BY updated_at DESC LIMIT 30',accountId,accountId)){const rec=playlistRecommendations(db,accountId,p.spotify_id,m,6);if(rec?.tracks.length)playlists.push(rec);if(playlists.length>=4)break;}
-  const releases=arrange(rotate(diverse(require('./insights.cjs').verified(db,diverse(latest,90,a=>norm(a.name)+'|'+a.artist_id)),90),cost)),worthy=arrange(require('./discovery.cjs').diverseAlbums(require('./insights.cjs').verified(db,acclaimed),m,mixSettings?60:12),12);
+  const releases=arrange(rotate(diverse(require('./insights.cjs').verified(db,diverse(latest,90,a=>norm(a.name)+'|'+a.artist_id)),90),cost)),worthy=renewal.albums(db,accountId,require('./insights.cjs').verified(db,acclaimedPool),m,now,mixSettings);
   const artistSections={weeklyMix:mix,rediscover,newArtists:newcomers,outsideMainstream:niche};
+  for(const key of Object.keys(artistSections))
+    artistSections[key]=renewal.rotate(artistSections[key],renewal.previous(db,accountId,key,now));
   const sections=chooseSections(artistSections,mixSettings);
-  const result={id:randomUUID(),mixSettings,referenceArtists:m.reference.references,followedSignature,version:VERSION,accountId,createdAt:now,nextRefreshAt:now+cadenceDays*DAY,revision,historyAvailable:m.historyAvailable,genreSignal:m.genreSignal,genres:m.weights.map(([name,weight])=>({name,weight})),artistSections,artistCandidates:arrange(diverse([...newcomers.filter(a=>!a.nativeVerified).slice(0,32),...niche.filter(a=>!a.nativeVerified).slice(0,32),...fresh.filter(a=>!a.nativeVerified)],mixSettings?1000:100),100),tasteDiagnostics:m.tasteProfile.diagnostics,...sections,newReleases:releases.slice(0,18),releaseCandidates:diverse(latest,90,a=>norm(a.name)+'|'+a.artist_id),worthy,worthyCandidates:acclaimed,highlights:require('./insights.cjs').spotlight(db,releases,now),playlists,coverage:{libraryArtists:m.library.length,withGenres:m.library.filter(a=>m.genres.get(a.id)?.length).length,observedArtists:m.lastPlayed.size},limits:{history:rwText("Missing history cannot establish a 90-day gap."),newArtists:rwText("Debuts require a complete discography and confirmed date."),worthy:rwText("Community ratings are distinct from awards and reviews.")}};
+  const orderedReleases=renewal.rotate(releases,renewal.previous(db,accountId,'newReleases',now));
+  const result={id:randomUUID(),mixSettings,referenceArtists:m.reference.references,followedSignature,version:VERSION,accountId,createdAt:now,nextRefreshAt:now+cadenceDays*DAY,revision,historyAvailable:m.historyAvailable,genreSignal:m.genreSignal,genres:m.weights.map(([name,weight])=>({name,weight})),artistSections,artistCandidates:arrange(diverse([...newcomers.filter(a=>!a.nativeVerified).slice(0,32),...niche.filter(a=>!a.nativeVerified).slice(0,32),...fresh.filter(a=>!a.nativeVerified)],mixSettings?1000:100),100),tasteDiagnostics:m.tasteProfile.diagnostics,...sections,newReleases:orderedReleases.slice(0,18),releaseCandidates:diverse(latest,90,a=>norm(a.name)+'|'+a.artist_id),worthy,worthyCandidates:acclaimed,highlights:require('./insights.cjs').spotlight(db,orderedReleases,now,renewal.previous(db,accountId,"highlights",now)),playlists,coverage:{libraryArtists:m.library.length,withGenres:m.library.filter(a=>m.genres.get(a.id)?.length).length,observedArtists:m.lastPlayed.size},limits:{history:rwText("Missing history cannot establish a 90-day gap."),newArtists:rwText("Debuts require a complete discography and confirmed date."),worthy:rwText("Community ratings are distinct from awards and reviews.")}};
   // Empty pools during initial enrichment should not be cached for days.
-  if(!mix.length&&!newcomers.length&&!niche.length&&!rediscover.length)
+  if(!mix.length&&!newcomers.length&&!niche.length&&!rediscover.length&&!worthy.length&&!releases.length&&!playlists.length)
     result.nextRefreshAt=Math.min(result.nextRefreshAt,now+10*60000);
   if(persist)saveRun(db,result);
   return result;

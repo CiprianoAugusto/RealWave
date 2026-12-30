@@ -2,6 +2,7 @@
 const rwText=require('../lib/language.cjs');
 
 const {randomUUID,createHash}=require('node:crypto'),{parse,norm,json}=require('./database.cjs'),editorial=require('./editorial-sources.cjs');
+const renewal=require('./renewal.cjs'),radar=require('./radar-carousel.cjs');
 const DAY=86400000,VERSION='curator-v11',clean=(v,n=600)=>typeof v==='string'?v.trim().slice(0,n):'',hash=v=>createHash('sha256').update(json(v)).digest('hex');
 const labels={weeklyPlan:rwText("Weekly listening"),dailyResearch:rwText("Release anniversary research"),graph:rwText("Music map connections"),profile:rwText("Your music profile"),weeklyMix:rwText("Discovery paths"),rediscover:rwText("Listen again"),newArtists:rwText("New artists"),outsideMainstream:rwText("Beyond the mainstream|1248"),newReleases:rwText("New releases"),worthy:rwText("Albums to hear at least once"),highlights:rwText("Highlights"),additions:rwText("New additions"),surprise:rwText("Surprise me"),daily:rwText("Daily picks"),radar:rwText("Global Radar"),essentials:rwText("Essential album research"),artist:rwText("Artist study")};
 function migrate(db){db.db.exec(`
@@ -122,30 +123,24 @@ class Curator {
   const key=hash([VERSION,account,kind,entity,cycle||signature,...(cycle&&signature?[signature]:[])]),old=this.db.get('SELECT id FROM curator_tasks WHERE task_key=?',key);if(old)return old.id;
   const id=randomUUID();this.db.run('INSERT INTO curator_tasks VALUES(?,?,?,?,?,?,?,?)',id,key,account,cycle,kind,entity,priority,this.now());this.event(id,'queued');return id;
  }
- reviewGraph(account,graph){if(!graph?.focus?.id||!this.enabled(account))return graph;const id=graph.focus.id,previous=result(this.db,account,'graph',id),neighbors=(graph.nodes||[]).filter(a=>a.id!==id);this.queue(account,'graph',id,null,45,String(Math.floor(this.now()/((Number(this.settings?.().cadenceDays)||7)*DAY))));return {...graph,nodes:[graph.focus,...blend(neighbors,previous,{limit:60})]};}
+ reviewGraph(account,graph){if(!graph?.focus?.id||!this.enabled(account))return graph;const id=graph.focus.id,previous=result(this.db,account,'graph',id),neighbors=(graph.nodes||[]).filter(a=>a.id!==id);this.queue(account,'graph',id,null,45,String(renewal.anchor(this.db,account,this.now())));return {...graph,nodes:[graph.focus,...blend(neighbors,previous,{limit:60})]};}
  publicationId(account){
   const id=this.db.get('SELECT cycle_id FROM curator_publications p WHERE account_id=? AND NOT EXISTS(SELECT 1 FROM curator_cycle_events e WHERE e.cycle_id=p.cycle_id) ORDER BY created_at DESC LIMIT 1',account)?.cycle_id;
   return id?id+require('./curator-refinements.cjs').revision(this.db,account,id):null;
  }
- enabled(account){const s=this.account.status();return s.configured&&s.musicAccountId===account;}
+ enabled(account){const s=this.account.status();return !this.settings?.().activityPaused&&s.configured&&s.musicAccountId===account;}
  savedFeed(account){const f=publication(this.db,account);return f?{...require('./curator-refinements.cjs').compose(this.db,account,f),nextRefreshAt:f.createdAt+(Number(this.settings?.().cadenceDays)||4)*DAY}:null;}
  activeCycle(account){
   return this.db.get('SELECT c.id,c.created_at,c.base_run_id FROM curator_cycles c LEFT JOIN curator_publications p ON p.cycle_id=c.id WHERE c.account_id=? AND p.cycle_id IS NULL AND NOT EXISTS(SELECT 1 FROM curator_cycle_events e WHERE e.cycle_id=c.id) ORDER BY c.created_at DESC LIMIT 1',account);
  }
  async prepare(account,force=false){
-  if(!this.prepareRun||this.stopped||this.settings?.().activityPaused)return;
+  if(!this.prepareRun||this.stopped)return;
   if(this.preparing.has(account))return this.preparing.get(account);
   const now=this.now(),cadenceDays=Number(this.settings?.().cadenceDays)||4;
-  const latest=()=>this.db.get('SELECT id,algorithm_version,expires_at FROM recommendation_runs WHERE account_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1',account);
-  const before=latest(),rec=require('./recommend.cjs');
-  if(this.enabled(account)){
-    const active=this.activeCycle(account);
-    if(active&&active.created_at+cadenceDays*DAY>now)return;
-    const published=this.db.get('SELECT created_at FROM curator_publications p WHERE account_id=? AND NOT EXISTS(SELECT 1 FROM curator_cycle_events e WHERE e.cycle_id=p.cycle_id) ORDER BY created_at DESC LIMIT 1',account);
-    if(!force&&published&&published.created_at+cadenceDays*DAY>now)return;
-  }else if(!force&&before?.expires_at>now&&before.algorithm_version===rec.VERSION)return;
+  const latest=()=>renewal.latest(this.db,account),before=latest(),rec=require('./recommend.cjs');
+  if(!force&&before?.algorithm_version===rec.VERSION&&renewal.expires(before,cadenceDays)>now)return;
   const job=this.prepareRun(account,{now,cadenceDays}).then(result=>{
-    if(this.stopped||this.settings?.().activityPaused)throw Error(rwText("RealWave activity paused."));
+    if(this.stopped)return;
     if(latest()?.id!==before?.id)return;
     rec.saveRun(this.db,result);
     return result;
@@ -156,37 +151,41 @@ class Curator {
  feed(account,{force=false,prepared}={}){
   const now=this.now(),cadenceDays=Number(this.settings?.().cadenceDays)||4,enabled=this.enabled(account);
   if(enabled)this.ensureCycle(account,force,prepared);
-  const pending=enabled&&this.activeCycle(account),saved=pending?publication(this.db,account):this.savedFeed(account);
-  const current=this.db.get('SELECT created_at FROM recommendation_runs WHERE account_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1',account);
-  if(!force&&!pending&&saved?.version===require('./recommend.cjs').VERSION&&saved.nextRefreshAt>now&&(enabled||!current||saved.createdAt>=current.created_at))return saved;
+  const pending=enabled&&this.activeCycle(account),saved=!pending&&this.savedFeed(account);
+  const current=renewal.latest(this.db,account),edition=radar.ensure(this,account);
+  const decorate=feed=>({...feed,globalRadar:edition.items,radarRevision:radar.revision(this.db,account,now),radarAt:edition.at,weeklyRadar:true});
+  if(!force&&!pending&&saved?.version===require('./recommend.cjs').VERSION&&saved.nextRefreshAt>now&&(!current||saved.createdAt>=current.created_at))return decorate(saved);
   const rec=require('./recommend.cjs');
   // Local recommendations remain available while an external review is pending.
   const run=pending?parse(this.db.get('SELECT payload FROM curator_cycles WHERE id=?',pending.id).payload):prepared||rec.generate(this.db,account,{now,cadenceDays,force:force&&!enabled});
   const feed=rec.present(this.db,run);
-  if(saved?.globalRadar)feed.globalRadar=saved.globalRadar;
+  if(pending)feed.nextRefreshAt=feed.createdAt+cadenceDays*DAY;
   if(pending)feed.curationPending=true;
   feed.playlists=require('./curator-refinements.cjs').playlistGroups(this.db,account,feed.playlists,null,{allowDescribed:!enabled});
-  return feed;
+  return decorate(feed);
  }
  ensureCycle(account,force=false,prepared){
   if(!this.enabled(account))return null;
   const active=this.activeCycle(account),now=this.now(),cadenceDays=Number(this.settings?.().cadenceDays)||4;
   if(active){
-    if(now<active.created_at+cadenceDays*DAY){require('./radar-carousel.cjs').queueCycle(this,account,active.id);return active.id;}
+    const newest=renewal.latest(this.db,account);
+    if(!force&&newest?.id===active.base_run_id&&newest.algorithm_version===require('./recommend.cjs').VERSION&&now<active.created_at+cadenceDays*DAY)return active.id;
     this.db.transaction(()=>{
       this.db.run('INSERT INTO curator_cycle_events(cycle_id,at,reason) VALUES(?,?,?)',active.id,now,rwText("Selection expired before review."));
       for(const t of latestTaskEvents(this.db,account))if(t.cycle_id===active.id&&['queued','retry','running'].includes(t.status))this.event(t.id,'expired');
     });
   }
   const published=this.db.get('SELECT cycle_id,created_at FROM curator_publications p WHERE account_id=? AND NOT EXISTS(SELECT 1 FROM curator_cycle_events e WHERE e.cycle_id=p.cycle_id) ORDER BY created_at DESC LIMIT 1',account);
-  if(published&&!force&&published.created_at+cadenceDays*DAY>now)return published.cycle_id;
+  const prior=published&&this.db.get('SELECT base_run_id,created_at FROM curator_cycles WHERE id=?',published.cycle_id);
+  const recent=renewal.latest(this.db,account);
+  if(prior&&!force&&prior.base_run_id===recent?.id&&recent.algorithm_version===require('./recommend.cjs').VERSION&&prior.created_at+cadenceDays*DAY>now)return published.cycle_id;
   const latest=this.db.get('SELECT id,created_at FROM recommendation_runs WHERE account_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1',account);
   const used=latest&&this.db.get('SELECT id FROM curator_cycles WHERE account_id=? AND base_run_id=?',account,latest.id);
   const base=prepared||require('./recommend.cjs').generate(this.db,account,{now,cadenceDays,force:force||!!used||!!(published&&latest?.created_at<=published.created_at)});
-  const id=randomUUID();this.db.run('INSERT INTO curator_cycles VALUES(?,?,?,?,?,?)',id,account,base.id,this.now(),base.nextRefreshAt,json(base));
+  const id=randomUUID();this.db.run('INSERT INTO curator_cycles VALUES(?,?,?,?,?,?)',id,account,base.id,base.createdAt,base.nextRefreshAt,json(base));
   this.profileTask(account);
   for(const [i,k] of ['weeklyMix','rediscover','newArtists','outsideMainstream','newReleases','worthy','highlights','additions','surprise'].entries())this.queue(account,k,'',id,10+i);
-  require('./radar-carousel.cjs').queueCycle(this,account,id);this.queue(account,'essentials','',id,4);
+  if(this.account.status().webSearch)this.queue(account,'essentials','',id,4);
   for(const p of this.db.all('SELECT id,spotify_id FROM playlists WHERE account_id=? AND owner_id=? ORDER BY updated_at DESC',account,account))this.queue(account,'playlist',p.spotify_id||p.id,id,30);
   setImmediate(()=>this.tick().catch(()=>{}));return id;
  }
@@ -244,7 +243,7 @@ class Curator {
  retry(account){for(const t of latestTaskEvents(this.db,account).filter(t=>t.kind!=='profile'&&['failed','retry'].includes(t.status)))this.event(t.id,'queued',{manualRetry:true});setImmediate(()=>this.tick().catch(()=>{}));return {ok:true};}
  async tick(){
   if(this.busy||this.stopped||this.settings?.().activityPaused)return;const state=this.account.status();if(!state.configured||!state.musicAccountId)return;
-  const account=state.musicAccountId;if(this.db.get('SELECT until_at FROM curator_pauses WHERE account_id=? ORDER BY seq DESC LIMIT 1',account)?.until_at>this.now())return;for(const old of latestTaskEvents(this.db,account).filter(t=>(t.kind==='dailyResearch'&&t.entity_id!==require('./daily-research.cjs').dayKey(this.now())||t.kind==='playlist'&&!t.cycle_id&&t.created_at<(require('./curator-refinements.cjs').root(this.db,account)?.created_at||0))&&['queued','retry'].includes(t.status)))this.event(old.id,'expired',{reason:rwText("Previous review kept without new research.")});const task=latestTaskEvents(this.db,account).filter(t=>['queued','retry'].includes(t.status)&&t.retry_at<=this.now()&&(state.webSearch||!['artist','radar','essentials','dailyResearch'].includes(t.kind))).sort((a,b)=>a.priority-b.priority||a.created_at-b.created_at)[0];if(!task){this.publishReady(account);return;}
+  const account=state.musicAccountId;if(this.db.get('SELECT until_at FROM curator_pauses WHERE account_id=? ORDER BY seq DESC LIMIT 1',account)?.until_at>this.now())return;for(const old of latestTaskEvents(this.db,account).filter(t=>(t.kind==='radar'&&t.cycle_id!==radar.weekId(this.now())||t.kind==='dailyResearch'&&t.entity_id!==require('./daily-research.cjs').dayKey(renewal.anchor(this.db,account,this.now()))||t.kind==='playlist'&&!t.cycle_id&&t.created_at<(require('./curator-refinements.cjs').root(this.db,account)?.created_at||0))&&['queued','retry'].includes(t.status)))this.event(old.id,'expired',{reason:rwText("Previous review kept without new research.")});const task=latestTaskEvents(this.db,account).filter(t=>['queued','retry'].includes(t.status)&&t.retry_at<=this.now()&&(state.webSearch||!['artist','radar','essentials','dailyResearch'].includes(t.kind))).sort((a,b)=>a.priority-b.priority||a.created_at-b.created_at)[0];if(!task){this.publishReady(account);return;}
   if(task.kind==='profile'&&task.cycle_id&&result(this.db,account,'profile')?.profile){this.event(task.id,'cancelled');return;}
   this.busy=true;this.event(task.id,'running');
   try{
@@ -276,8 +275,8 @@ class Curator {
    if(task.kind==='radar'&&!/^radar-(editorial|carousel)-/.test(task.entity_id)&&!require('./radar-carousel.cjs').batch(task.entity_id)&&!['awards','award-records'].includes(task.entity_id)&&value.albums.length<3){if(task.entity_id==='crosscheck'||!input.researchLeads?.length&&this.db.get("SELECT 1 FROM curator_tasks WHERE account_id=? AND cycle_id=? AND kind='radar' AND id<>?",account,task.cycle_id,task.id))this.queue(account,'radar','awards',task.cycle_id,4,'awards-2');else this.queue(account,'radar','crosscheck',task.cycle_id,4,'crosscheck-2');}
    this.event(task.id,'complete',{label:labels[task.kind]||'Playlist',count:value.picks?.length??value.albums?.length??1,model:state.model});
    if(task.kind==='playlist')require('./curator-refinements.cjs').publishPlaylist(this,task,value,input);
-   this.publishReady(account);require('./curator-refinements.cjs').publishRadar(this,account);if(task.kind==='dailyResearch')require('./daily-research.cjs').publish(this,account);
-  }catch(e){const attempts=this.db.get("SELECT count(*) n FROM curator_events WHERE task_id=? AND status='running'",task.id).n,message=clean(e.message,220),limited=/limite|429|plano.*indispon|usage|quota/i.test(message),wait=limited?6*3600000:Math.min(6*3600000,60000*2**attempts);if(limited)this.db.run('INSERT INTO curator_pauses(account_id,until_at,reason) VALUES(?,?,?)',account,this.now()+wait,message);this.event(task.id,attempts>=4&&!limited?'failed':'retry',{error:message},this.now()+wait);}
+   this.publishReady(account);radar.publish(this,account);if(task.kind==='dailyResearch')require('./daily-research.cjs').publish(this,account);
+  }catch(e){if(this.settings?.().activityPaused){this.event(task.id,'retry',{},this.now());return;}const attempts=this.db.get("SELECT count(*) n FROM curator_events WHERE task_id=? AND status='running'",task.id).n,message=clean(e.message,220),limited=/limite|429|plano.*indispon|usage|quota/i.test(message),wait=limited?6*3600000:Math.min(6*3600000,60000*2**attempts);if(limited)this.db.run('INSERT INTO curator_pauses(account_id,until_at,reason) VALUES(?,?,?)',account,this.now()+wait,message);this.event(task.id,attempts>=4&&!limited?'failed':'retry',{error:message},this.now()+wait);}
   finally{this.busy=false;if(this.stopped)return;this.nextTimer=setTimeout(()=>this.tick().catch(()=>{}),task.kind==='artist'?30000:1500);this.nextTimer.unref?.();}
  }
  storeLeads(task,albums){
@@ -301,7 +300,7 @@ class Curator {
    const album=this.db.get('SELECT * FROM albums WHERE id=?',body.albumId),artist=this.db.get('SELECT * FROM artists WHERE id=?',album.artist_id),native=body.album.artists.find(a=>norm(a.name)===artist.name_key);
    if(native?.id){const canonical=this.db.ensureArtist(native);this.db.run('UPDATE albums SET artist_id=?,spotify_id=?,image=? WHERE id=?',canonical.id,body.album.id,body.album.images[0].url,album.id);this.providers?.queueArtist(canonical,2);}
   }
-  this.publishReady(account);require('./curator-refinements.cjs').publishRadar(this,account);require('./daily-research.cjs').publish(this,account);return value;
+  this.publishReady(account);radar.publish(this,account);require('./daily-research.cjs').publish(this,account);return value;
  }
  publishReady(account){
   const cycle=this.activeCycle(account);if(!cycle)return;
@@ -310,8 +309,8 @@ class Curator {
   // Do not hold all music for an unavailable native catalog. Late confirmations
   // are retained as research for the next renewal, never inserted into a frozen feed.
   if(pending&&this.now()-Math.max(...tasks.map(t=>t.at))<10*60000)return;
-  if(research&&!pending&&!require('./radar-carousel.cjs').finishResearch(this,account,cycle.id))return;
-  const base=parse(this.db.get('SELECT payload FROM curator_cycles WHERE id=?',cycle.id).payload),seen=new Map(this.db.all('SELECT entity_key,COUNT(*) n FROM recommendation_exposures WHERE account_id=? AND at>? AND at<? GROUP BY entity_key',account,this.now()-45*DAY,base.createdAt).map(r=>[r.entity_key,r.n])),reviews=new Map(tasks.map(t=>[t.kind+':'+t.entity_id,parse(this.db.get('SELECT payload FROM curator_results WHERE task_id=?',t.id)?.payload)])),get=k=>reviews.get(k+':'),feed={...base,id:cycle.id,createdAt:this.now(),nextRefreshAt:this.now()+(Number(this.settings?.().cadenceDays)||7)*DAY,curatorVersion:VERSION,curatorProfile:result(this.db,account,'profile')?.profile};
+  if(!this.enabled(account)||cycle.created_at+(Number(this.settings?.().cadenceDays)||4)*DAY<=this.now())return;
+  const base=parse(this.db.get('SELECT payload FROM curator_cycles WHERE id=?',cycle.id).payload),seen=new Map(this.db.all('SELECT entity_key,COUNT(*) n FROM recommendation_exposures WHERE account_id=? AND at>? AND at<? GROUP BY entity_key',account,this.now()-45*DAY,base.createdAt).map(r=>[r.entity_key,r.n])),reviews=new Map(tasks.map(t=>[t.kind+':'+t.entity_id,parse(this.db.get('SELECT payload FROM curator_results WHERE task_id=?',t.id)?.payload)])),get=k=>reviews.get(k+':'),feed={...base,id:cycle.id,createdAt:base.createdAt,nextRefreshAt:base.createdAt+(Number(this.settings?.().cadenceDays)||4)*DAY,curatorVersion:VERSION,curatorProfile:result(this.db,account,'profile')?.profile};
   const model=require('./recommend.cjs').buildModel(this.db,account,this.now());
   const select=(items,review,limit)=>require('../lib/genre-navigation.cjs').distribute(blend(items,review,{limit:base.mixSettings?items.length:limit,seen}),base.mixSettings,limit);
   model.rotationCost=require('./recommend.cjs').rotation(this.db,account,base.createdAt);
@@ -319,20 +318,22 @@ class Curator {
   for(const k of ['weeklyMix','rediscover','newArtists','outsideMainstream'])pools[k]=blend((base.artistSections?.[k]||base[k]||[]).filter(a=>model.ready(a.id)&&model.affinity(a.id)>0&&(k==='rediscover'?model.known(a.id):k==='weeklyMix'&&a.followed?model.known(a.id):!model.known(a.id)&&!model.observed(a.id))).map(a=>({...a,spotify_id:model.identify(a),nativeVerified:true})),get(k),{limit:Infinity,seen});
   feed.newReleases=select(require('./recommend.cjs').rotate(require('./insights.cjs').verified(this.db,base.releaseCandidates||base.newReleases||[]),model.rotationCost),get('newReleases'),18).map(a=>albumData(this.db,account,a));
   const leadWorthy=this.leadAlbums(account,'worthy',cycle.id).filter(a=>model.affinity(a.artist_id)>0&&!model.known(a.artist_id)&&!model.observed(a.artist_id)),original=require('./insights.cjs').verified(this.db,base.worthyCandidates||base.worthy||[]);
-  const worthy=blend([...new Map([...original,...leadWorthy].map(a=>[a.id,a])).values()],get('worthy'),{limit:48,seen});feed.worthy=require('../lib/genre-navigation.cjs').distribute(require('./discovery.cjs').diverseAlbums(worthy,model,base.mixSettings?48:12),base.mixSettings,12).map(a=>albumData(this.db,account,a));
-  feed.highlights=blend(require('./insights.cjs').spotlight(this.db,feed.newReleases),get('highlights'),{limit:3}).map(a=>albumData(this.db,account,a));
+  const worthy=blend([...new Map([...original,...leadWorthy].map(a=>[a.id,a])).values()],get('worthy'),{limit:48,seen});feed.worthy=renewal.albums(this.db,account,worthy,model,base.createdAt,base.mixSettings).map(a=>albumData(this.db,account,a));
+  feed.highlights=blend(require('./insights.cjs').spotlight(this.db,feed.newReleases,base.createdAt,renewal.previous(this.db,account,'highlights',base.createdAt)),get('highlights'),{limit:3}).map(a=>albumData(this.db,account,a));
   const additions=require('./insights.cjs').additions(this.db,account,this.now());feed.additions={...additions,artists:blend(additions.artists,get('additions'),{limit:12,seen})};
+  for(const key of Object.keys(pools))pools[key]=renewal.rotate(pools[key],renewal.previous(this.db,account,key,base.createdAt));
+  for(const key of ['newReleases','highlights'])feed[key]=renewal.rotate(feed[key],renewal.previous(this.db,account,key,base.createdAt));
   Object.assign(feed,require('./recommend.cjs').chooseSections(pools,base.mixSettings,feed.additions.artists));
   feed.playlists=require('./curator-refinements.cjs').playlistGroups(this.db,account,base.playlists);
-  feed.globalRadar=require('./radar-carousel.cjs').select([],this.leadAlbums(account,'radar',cycle.id));if(!pending)feed.radarVersion=require('./radar-carousel.cjs').VERSION;
-  require('./curation.cjs').rememberFeed(this.db,feed);for(const section of ['highlights','globalRadar'])require('./curation.cjs').remember(this.db,account,cycle.id,section,feed[section],'album',this.now());
+  feed.weeklyRadar=true;
+  require('./curation.cjs').rememberFeed(this.db,feed);
   this.db.run('INSERT INTO curator_publications VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING',cycle.id,account,this.now(),feed.nextRefreshAt,json(feed));
  }
- dailyPublicationId(account){return require('./daily-research.cjs').publicationId(this.db,account,this.now());}
+ dailyPublicationId(account){return require('./daily-research.cjs').publicationId(this.db,account,renewal.anchor(this.db,account,this.now()));}
  daily(account){
-  const D=require('./daily-research.cjs'),day=D.dayKey(this.now()),cached=D.saved(this.db,account,day);if(cached)return cached;
+  const D=require('./daily-research.cjs'),start=renewal.anchor(this.db,account,this.now()),day=D.dayKey(start),cached=D.saved(this.db,account,day);if(cached)return cached;
   if(this.enabled(account)&&this.account.status().webSearch){D.queue(this,account);const saved=D.saved(this.db,account,day)||D.publish(this,account);if(saved)return saved;}
-  const base=require('./exploration.cjs').daily(this.db,account,new Date(this.now()));
+  const base=require('./exploration.cjs').daily(this.db,account,new Date(start));
   return {...base,items:base.items.map(a=>albumData(this.db,account,a))};
  }
  activity(account,{kind,entityId,contextId='',entity}){

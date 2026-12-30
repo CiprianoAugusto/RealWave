@@ -36,7 +36,7 @@
       if(data.focus?.id&&key!==rwGraphViewKey())RealWaveViewCache.append(rwData.accountId,'graph-v10:'+rwGraphViewKey(),data).catch(()=>{});
       // Native similar artists are refreshed at most weekly, not on every render.
       const focus=data.focus,sourceKey='graph-sources-v10:'+(focus?.id||'');
-      if(!rwData.status.settings?.activityPaused&&focus?.spotify_id&&!rwGraphEnriched.has(focus.id)){rwGraphEnriched.add(focus.id);const source=await RealWaveViewCache.read(rwData.accountId,sourceKey).catch(()=>null);if(current()&&(!source||Date.now()-source.at>7*86400000))rwRefreshNativeLinks(focus).catch(()=>{});}
+      if(focus?.spotify_id&&!rwGraphEnriched.has(focus.id)){rwGraphEnriched.add(focus.id);const source=await RealWaveViewCache.read(rwData.accountId,sourceKey).catch(()=>null);if(current()&&(!source||Date.now()-source.at>7*86400000))rwRefreshNativeLinks(focus).catch(()=>{});}
     }catch(e){if(current()){rwGraphError=true;rwGraphMessage=/timeout|timed out|aborted/i.test(e.message)?rwText("Search took longer than expected. Your connections are still available."):e.message;rwNeighborsBusy=false;rwGraphPaint();}}
     finally{if(current()){rwNeighborsBusy=false;rwGraphProgress();}}
   };
@@ -52,7 +52,7 @@
   });
   const rwNativeLinkRequests=new Set();
   async function rwRefreshNativeLinks(focus){
-    if(rwData.status.settings?.activityPaused||!focus?.spotify_id||rwNativeLinkRequests.has(focus.id)||rwV10Disposed)return;
+    if(!focus?.spotify_id||rwNativeLinkRequests.has(focus.id)||rwV10Disposed)return;
     rwNativeLinkRequests.add(focus.id);
     try{const view=await rwBounded(call('artist',{id:focus.spotify_id}),15000);if(rwV10Disposed||!view.similarArtists?.length)return;
       const result=await rwLocal('/v1/graph/expand',{focus:focus.id,artists:view.similarArtists});
@@ -72,7 +72,7 @@
       // to grow the map; complementary source reads finish independently.
       if(more)rwGraphLimit=Math.min(60,rwGraphLimit+20);rwExpansion=null;
       const loading=rwLoadNeighbors({refresh:true});
-      if(!rwData.status.settings?.activityPaused)rwLocal('/v1/graph/expand',{focus:focus.id,artists:[]}).catch(()=>{});
+      rwLocal('/v1/graph/expand',{focus:focus.id,artists:[]}).catch(()=>{});
       rwRefreshNativeLinks(focus).catch(()=>{});await loading;
     }catch(e){if(active()){rwGraphError=true;rwGraphMessage=/timeout|timed out|aborted/i.test(e.message)?rwText("The search is slow. Your map is still available."):e.message;rwGraphProgress();}}
     finally{if(rwExpansion===token)rwExpansion=null;rwGraphProgress();}

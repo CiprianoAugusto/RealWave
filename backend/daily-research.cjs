@@ -33,7 +33,7 @@ function researchContext(db,account,input,model){
   libraryLeads:db.all("SELECT a.name,a.release_date,r.name artist FROM albums a JOIN artists r ON r.id=a.artist_id WHERE a.primary_type='album' AND length(a.release_date)=10 AND substr(a.release_date,6)=? AND a.release_date<?",input.entity.slice(5),input.entity).filter(a=>model.library.some(r=>r.name===a.artist)).slice(0,60),
   researchInstruction:"Find albums originally released on the same month and day as researchDate in previous years. Use the full followed artist list. Include favorites and nearby discoveries. Verify original dates by territory and exclude reissue dates."};
 }
-function queue(curator,account){return curator.queue(account,KIND,dayKey(curator.now()),null,2,REVISION);}
+function queue(curator,account){return curator.queue(account,KIND,dayKey(require('./renewal.cjs').anchor(curator.db,account,curator.now())),null,2,REVISION);}
 function saved(db,account,day){return parse(db.get('SELECT payload FROM curator_daily_editions WHERE account_id=? AND day=? AND revision=?',account,day,REVISION)?.payload);}
 function publicationId(db,account,now){return db.get('SELECT task_id FROM curator_daily_editions WHERE account_id=? AND day=? AND revision=?',account,dayKey(now),REVISION)?.task_id||null;}
 function affinity(model,album,lead){
@@ -50,7 +50,7 @@ function affinity(model,album,lead){
  return matches.reduce((n,g)=>n+(model.taste.get(g)||0),0)/Math.sqrt(gs.length);
 }
 function publish(curator,account){
- const db=curator.db,day=dayKey(curator.now()),old=saved(db,account,day);if(old)return old;
+ const db=curator.db,day=dayKey(require('./renewal.cjs').anchor(curator.db,account,curator.now())),old=saved(db,account,day);if(old)return old;
  const row=db.get("SELECT r.*,t.id FROM curator_results r JOIN curator_tasks t ON t.id=r.task_id JOIN curator_inputs i ON i.task_id=t.id WHERE r.account_id=? AND r.kind=? AND r.entity_id=? AND json_extract(i.payload,'$.researchVersion')=? ORDER BY r.created_at DESC LIMIT 1",account,KIND,day,REVISION);if(!row)return null;
  const leads=db.all('SELECT l.album_id,l.payload,r.state,a.artist_id FROM curator_album_leads l JOIN albums a ON a.id=l.album_id LEFT JOIN release_resolutions r ON r.album_id=l.album_id WHERE l.account_id=? AND l.cycle_id=? AND l.section=?',account,row.task_id,'daily:'+day);
  // A catalog outage must not permanently freeze an incomplete day. The single

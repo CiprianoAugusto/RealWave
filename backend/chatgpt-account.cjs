@@ -259,8 +259,11 @@ class ChatGPTAccount {
         }
     }
     async stream(model, instructions, input, webSearch = false, domains = []) {
+        return require('./activity.cjs').generate(signal => this.streamResponse(model, instructions, input, webSearch, domains, signal));
+    }
+    async streamResponse(model, instructions, input, webSearch, domains, signal) {
         const before = this.saved().config, key = await this.access();
-        const r = await this.request(RESOURCE + '/responses', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key }, body: JSON.stringify({ model, instructions, input: [{ role: 'user', content: typeof input === 'string' ? input : JSON.stringify(input) }], store: false, stream: true, ...(webSearch ? { tools: [{ type: 'web_search', ...(domains.length ? {filters:{allowed_domains:[...new Set(domains)].slice(0,100)}} : {}) }], tool_choice:'required', include:['web_search_call.action.sources'] } : {}) }), signal: AbortSignal.timeout(180000), redirect: 'error' });
+        const r = await this.request(RESOURCE + '/responses', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key }, body: JSON.stringify({ model, instructions, input: [{ role: 'user', content: typeof input === 'string' ? input : JSON.stringify(input) }], store: false, stream: true, ...(webSearch ? { tools: [{ type: 'web_search', ...(domains.length ? {filters:{allowed_domains:[...new Set(domains)].slice(0,100)}} : {}) }], tool_choice:'required', include:['web_search_call.action.sources'] } : {}) }), signal: AbortSignal.any([signal,AbortSignal.timeout(180000)]), redirect: 'error' });
         if (!r.ok)
             throw this.httpError(r.status);
         if (!r.body)

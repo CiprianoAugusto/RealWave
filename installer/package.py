@@ -1,7 +1,8 @@
 """Generate three clean, reproducible bootstrap distributions without reading local builds."""
 from pathlib import Path
 from io import BytesIO
-import hashlib, json, re, subprocess, zipfile
+import argparse, hashlib, json, re, subprocess, sys, zipfile
+sys.dont_write_bytecode=True
 
 root = Path(__file__).resolve().parents[1]
 package = json.loads((root/'package.json').read_text())
@@ -13,7 +14,7 @@ assert re.findall(rb'const REALWAVE_SEED=(.*?);',extension) == [b'{"audit":[],"o
 common = {'realwave.js': extension, 'package.json': json.dumps({
     k: package[k] for k in ('name','productName','version','private')
 }).encode()}
-for name in ['installer/start.cjs','installer/prepare.cjs','lib/language.cjs','lib/genre-navigation.cjs','lib/listening-plan.cjs']:
+for name in ['installer/start.cjs','installer/prepare.cjs','installer/manager.cjs','lib/language.cjs','lib/genre-navigation.cjs','lib/listening-plan.cjs']:
     common[name] = (root/name).read_bytes()
 # Follow only backend module references. No builds, runtime, exports or profiles.
 def include(name):
@@ -48,8 +49,9 @@ Getting started
 
 RealWave uses Portuguese or English according to your language settings.
 
-Pausing background updates in Settings stops automatic sync, research and AI
-curation. You can still search Spotify, open albums, play music and manage ChatGPT.
+Pause AI in Settings to stop ChatGPT research and curation. Sync and local
+recommendations continue. Global Radar renews on Mondays. Other recommendations
+follow the interval in Settings. Choose Automatic, English or Portuguese there.
 Choose your model and save your preferences. Use Reload models to retry a failed
 request without changing your saved choice.
 
@@ -87,8 +89,13 @@ Quit Spotify and run this command from the extracted folder in
 """
     return text.replace('\n','\r\n').encode('utf-8-sig') if arch=='win' else text.encode()
 
-dest=root/'dist'
-dest.mkdir(exist_ok=True)
+parser=argparse.ArgumentParser()
+parser.add_argument('--zip',action='store_true',help='Produce portable archives instead of installers')
+parser.add_argument('--output',type=Path,default=root/'dist')
+args=parser.parse_args()
+dest=args.output.resolve()
+packages={}
+dest.mkdir(exist_ok=True,parents=True)
 for system,arch in [('Mac-Intel','x64'), ('Mac-Apple-Silicon','arm64'), ('Windows-x64','win')]:
     files=common.copy()
     if arch=='win':
@@ -99,6 +106,14 @@ for system,arch in [('Mac-Intel','x64'), ('Mac-Apple-Silicon','arm64'), ('Window
         files[launcher]=(root/launcher).read_text().replace('target=auto','target='+arch).encode()
         subprocess.run(['zsh','-n'],input=files[launcher],check=True)
     files['README.txt']=guide(arch, launcher)
+    if not args.zip:
+        text=files['README.txt'].decode('utf-8-sig').replace('\r\n','\n')
+        text=text[:text.index('2. Extract')]+"""2. Open the installed RealWave app. Confirm setup, then open Spotify.
+3. Use the RealWave app to repair the integration after Spotify updates.
+4. Switch views with """+('Alt' if arch=='win' else 'Option')+""" + Shift + W.
+
+"""+text[text.index('RealWave uses'):text.index('Quit Spotify and run')]+'Quit Spotify and choose Restore Spotify in RealWave.\n'
+        files['README.txt']=text.encode('utf-8-sig' if arch=='win' else 'utf-8')
     out=BytesIO()
     folder='RealWave-'+system
     with zipfile.ZipFile(out,'w') as z:
@@ -112,9 +127,16 @@ for system,arch in [('Mac-Intel','x64'), ('Mac-Apple-Silicon','arm64'), ('Window
     with zipfile.ZipFile(out) as z:
         assert z.testzip() is None
         assert all(z.read(folder+'/'+key)==data for key,data in files.items())
+    if not args.zip:
+        packages[arch]=files
+        continue
     data=out.getvalue()
     file=dest/(folder+'-'+version+'.zip')
     if not file.exists() or file.read_bytes()!=data:
         with file.open('xb') as f:
             f.write(data)
     print(file.name,len(files),len(data),hashlib.sha256(data).hexdigest())
+
+if not args.zip:
+    from native_package import build
+    build(root/'installer/native',packages,version,dest)

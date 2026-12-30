@@ -4,6 +4,6 @@ root.addEventListener('click',async event=>{
  event.preventDefault();button.disabled=true;
  try{const activityPaused=!rwData.status.settings?.activityPaused;
  await rwData.setPaused(activityPaused);rwStatus=rwData.status;render();
- toast(activityPaused?rwText("Background updates paused. Search and playback are available."):rwText("Background updates resumed."));
+ toast(activityPaused?rwText("AI curation is paused."):rwText("AI curation is active."));
  }catch(error){toast(error.message);button.disabled=false;}
 });

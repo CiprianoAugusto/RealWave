@@ -17,11 +17,11 @@ class Worker {
     });
   }
   start(){this.consolidate();for(const job of this.db.all("SELECT id FROM jobs WHERE status='error' AND last_error IN ('Fonte pediu uma pausa.','Fonte em pausa.','Source paused.')")){this.db.logJob(job.id,'resumed',rwText("Source pause respected. The task can resume."));this.db.run("UPDATE jobs SET status='retry',attempts=0 WHERE id=?",job.id);}this.timer=setInterval(()=>this.tick(),1000);this.timer.unref?.();this.tick();}
-  async tick(){if(this.stopped||this.providers.settings().activityPaused)return;for(const source of ['musicbrainz','audiodb','listenbrainz','labs']){if(this.busy.has(source))continue;const state=this.db.get('SELECT * FROM provider_state WHERE source=?',source);if(state?.pause_until>this.now())continue;const job=this.db.get("SELECT * FROM jobs INDEXED BY jobs_order WHERE source=? AND status IN ('pending','retry') AND attempts<6 AND run_after<=? ORDER BY priority,created_at LIMIT 1",source,this.now());if(job)this.run(job);}}
+  async tick(){if(this.stopped)return;for(const source of ['musicbrainz','audiodb','listenbrainz','labs']){if(this.busy.has(source))continue;const state=this.db.get('SELECT * FROM provider_state WHERE source=?',source);if(state?.pause_until>this.now())continue;const job=this.db.get("SELECT * FROM jobs INDEXED BY jobs_order WHERE source=? AND status IN ('pending','retry') AND attempts<6 AND run_after<=? ORDER BY priority,created_at LIMIT 1",source,this.now());if(job)this.run(job);}}
   async run(job){
     this.busy.add(job.source);this.db.run("UPDATE jobs SET status='running',attempts=attempts+1 WHERE id=?",job.id);this.db.logJob(job.id,'started');
     try{await this.providers.execute(job);this.db.run("UPDATE jobs SET status='complete',finished_at=?,last_error=NULL WHERE id=?",this.now(),job.id);this.db.logJob(job.id,'complete');this.onChange();}
-    catch(e){const deferred=this.providers.settings().activityPaused||e.waitingKey||!!e.retryAt,attempts=deferred?job.attempts:job.attempts+1,status=e.waitingKey?'waiting_key':deferred?'retry':attempts>=6?'error':'retry',retryAt=e.retryAt || this.now()+Math.min(DAY,30000*2**attempts);this.db.run('UPDATE jobs SET status=?,attempts=?,run_after=?,last_error=? WHERE id=?',status,attempts,retryAt,e.message.slice(0,240),job.id);this.db.logJob(job.id,status,e.message.slice(0,240));}
+    catch(e){const deferred=e.waitingKey||!!e.retryAt,attempts=deferred?job.attempts:job.attempts+1,status=e.waitingKey?'waiting_key':deferred?'retry':attempts>=6?'error':'retry',retryAt=e.retryAt || this.now()+Math.min(DAY,30000*2**attempts);this.db.run('UPDATE jobs SET status=?,attempts=?,run_after=?,last_error=? WHERE id=?',status,attempts,retryAt,e.message.slice(0,240),job.id);this.db.logJob(job.id,status,e.message.slice(0,240));}
     finally{this.busy.delete(job.source);}
   }
   queueLibrary(accountId){return this.db.transaction(()=>{
@@ -31,7 +31,7 @@ class Worker {
     for(const a of artists)this.providers.queueArtist(a,a.followed?1:liked.has(a.id)?10:20);
     return artists.length;});
   }
-  weekly(){if(this.providers.settings().activityPaused||this.nextWeekly>this.now())return;
+  weekly(){if(this.nextWeekly>this.now())return;
     this.nextWeekly=this.now()+6*3600000;return this.db.transaction(()=>{
     for(const account of this.db.all('SELECT id FROM accounts')){
       const artists=this.db.followedArtists(account.id);

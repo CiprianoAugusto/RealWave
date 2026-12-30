@@ -35,11 +35,12 @@ function playlistRevision(db,account){
 // for an unrelated section must not hide decisions about unchanged playlists.
 function playlistGroups(db,account,local=[],only=null,{allowDescribed=false}={}){
  const lists=only?[owned(db,account,only)].filter(Boolean):db.all('SELECT * FROM playlists WHERE account_id=? AND owner_id=? ORDER BY updated_at DESC,id',account,account);
+ const edition=require('./renewal.cjs').latest(db,account)?.created_at||0;
  const fallback=new Map(local.map(group=>[group.playlist.id,group])),out=[];
  const {signature}=require('./playlist-intent.cjs'),{recordingKey}=require('./recommend.cjs');
  for(const p of lists){
    const pid=p.spotify_id||p.id,b=brief(db,account,pid),seed=fallback.get(pid);
-   const row=db.get("SELECT task_id,payload FROM curator_results WHERE account_id=? AND kind='playlist' AND entity_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1",account,pid);
+   const row=db.get("SELECT task_id,payload FROM curator_results WHERE account_id=? AND kind='playlist' AND entity_id=? AND created_at>=? ORDER BY created_at DESC,rowid DESC LIMIT 1",account,pid,edition);
    if(!row&&!seed)continue;
    const review=parse(row?.payload),current=signature(db,account,pid);
    const matches=review?.reviewVersion===VERSION&&review.signature===current&&(review.briefId||'')===(b?.id||'')&&

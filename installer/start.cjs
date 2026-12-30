@@ -70,7 +70,7 @@ function buildTemplate(){
   return development?execFileSync(process.execPath,[join(root,'spicetify/scripts/build.cjs'),'--distribution'],{encoding:'utf8',maxBuffer:8000000}):read(join(root,'realwave.js'));
 }
 function installFiles(template){
-  const files=['package.json','installer/start.cjs','installer/prepare.cjs','lib/language.cjs','lib/genre-navigation.cjs','lib/listening-plan.cjs',
+  const files=['package.json','installer/start.cjs','installer/prepare.cjs','installer/manager.cjs','lib/language.cjs','lib/genre-navigation.cjs','lib/listening-plan.cjs',
     (exists(join(root,win?'Start RealWave.cmd':'Start RealWave.command'))?'Start':'Iniciar')+(win?' RealWave.cmd':' RealWave.command'),
     ...fs.readdirSync(join(root,'backend')).filter(n=>/^[\w-]+\.cjs$/.test(n)&&n!=='recover-listens.cjs').sort().map(n=>'backend/'+n)];
   const payload=new Map(files.map(file=>[file,fs.readFileSync(join(root,file))]));
@@ -125,19 +125,19 @@ function marker(apps){
   const file=join(apps,'xpui','realwave-install.json');
   return exists(file)?JSON.parse(read(file)):null;
 }
-async function main(){
+async function main({restore=false,repair=false,open=true}={}){
   if(!['win32','darwin'].includes(process.platform))throw Error(rwText("Unsupported platform."));
   const {apps,resources,spotify,place,prefs}=locate();
   const installed=marker(apps),legacy=exists(join(apps,'xpui/spicetify-routes-realwave.js'));
   const backups=join(base,'Installations');
   const original=installed&&/^[\w-]+$/.test(installed.backup)?join(backups,installed.backup,'Original'):null;
   console.log('RealWave '+version+' · Spotify '+spotify+' · '+process.arch);
-  if(process.argv.includes('--restore')){
+  if(restore||process.argv.includes('--restore')){
     if(!original||installed.spotify!==spotify||!exists(join(original,'xpui.spa')))throw Error(rwText("The installer has no matching original backup for this version."));
     await waitClosed();
     activate(apps,original,join(backups,'RealWave-'+crypto.randomUUID()));
     console.log(rwText("Original interface restored. Data preserved."));
-    return openSpotify(place);
+    if(open)openSpotify(place);return;
   }
   if(legacy&&!installed){
     if(!exists(join(config.dataDir,'connection.json')))throw Error(rwText("Previous RealWave has no local connection. Installation preserved."));
@@ -154,7 +154,7 @@ async function main(){
   const template=buildTemplate(),app=installFiles(template),connection=config.init();
   await online(connection); // Detect a previous service before installing any interface files.
   const extension=join(apps,'xpui/extensions/realwave.js');
-  if(installed?.id===app.id&&installed.spotify===spotify&&exists(extension)&&
+  if(!repair&&installed?.id===app.id&&installed.spotify===spotify&&exists(extension)&&
     installed.digest===sha(fs.readFileSync(extension))&&read(extension).includes(JSON.stringify(connection.token))){
     await startService(app.dir,connection);return openSpotify(place);
   }
@@ -204,9 +204,9 @@ async function main(){
   console.log((''+rwText("Installation complete. Previous interface preserved in")+' ')+work);
   openSpotify(place);
 }
-if(require.main===module)main().catch(error=>{
+if(require.main===module)(process.argv.includes('--manager')?require('./manager.cjs').run({main,locate,marker,running},process.env.REALWAVE_ACTION||'status'):main()).catch(error=>{
   console.error(error.message);
   if(['EPERM','EACCES'].includes(error.code)&&!win)console.error(rwText("Check Terminal permissions under Privacy & Security → App Management."));
   process.exitCode=1;
 });
-module.exports={toolFor,activate,marker,installFiles,startService,online,buildTemplate,getCli};
+module.exports={main,locate,marker,running,toolFor,activate,installFiles,startService,online,buildTemplate,getCli};

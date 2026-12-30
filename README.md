@@ -6,24 +6,24 @@ Followed a jazz artist years ago and spent this month playing K-pop? Your next r
 
 RealWave is free to download. It’s an independent project built with [Spicetify](https://spicetify.app/). It uses Spotify for playback and leaves Spotify’s own recommendation system unchanged. You can **connect ChatGPT to improve music research and review recommendations**.
 
-## Download RealWave 0.17.1
+## Download RealWave 0.18.0
 
-| Computer | Download | Open after extracting |
+| Computer | Installer | Installation |
 | --- | --- | --- |
-| Mac with an Intel processor | [Mac Intel](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.17.1/RealWave-Mac-Intel-0.17.1.zip) | `Start RealWave.command` |
-| Mac with an Apple chip | [Mac Apple Silicon](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.17.1/RealWave-Mac-Apple-Silicon-0.17.1.zip) | `Start RealWave.command` |
-| Windows x64 | [Windows x64](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.17.1/RealWave-Windows-x64-0.17.1.zip) | `Start RealWave.cmd` |
+| Mac with an Intel processor | [Mac Intel DMG](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.18.0/RealWave-Mac-Intel-0.18.0.dmg) | Drag RealWave into Applications. |
+| Mac with an Apple chip | [Apple Silicon DMG](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.18.0/RealWave-Mac-Apple-Silicon-0.18.0.dmg) | Drag RealWave into Applications. |
+| Windows x64 | [Windows Setup EXE](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.18.0/RealWave-Setup-0.18.0.exe) | Run Setup to install RealWave for your account and add it to the Start menu. |
 
-On a Mac, check **Apple menu → About This Mac**. On Windows, use Spotify’s direct desktop installer. The Microsoft Store edition is unsupported.
+On a Mac, check **Apple menu → About This Mac**. The Mac app has a local ad hoc signature and no Apple notarization. The Windows installer is unsigned. Your system may warn you or block the launch. Download only from this repository and check the SHA-256 digest on the release page.
 
 ## Get started
 
-1. Install [Spotify Desktop](https://www.spotify.com/download/other/), sign in and quit the app completely.
-2. Download and extract the entire RealWave folder for your computer. Keep the files together. If upgrading from an earlier release, restart your computer first so the previous background service stops.
-3. Open the launcher in the table while online. It downloads and verifies pinned Node.js and Spicetify packages, prepares RealWave, starts the local service and opens Spotify. The first library scan starts automatically. Metadata may arrive gradually.
-4. Use **Option + Shift + W** on Mac or **Alt + Shift + W** on Windows to switch between RealWave and Spotify. Run the same launcher after a restart or a Spotify update.
+1. Install [Spotify Desktop](https://www.spotify.com/download/other/), sign in, then quit Spotify completely. Windows requires the direct Spotify installer. The Microsoft Store edition is unsupported.
+2. Install RealWave for your computer using the table above. If upgrading from a running portable version, restart your computer before opening the new app.
+3. Open **RealWave** from Applications or the Start menu. The first launch downloads a private Node.js runtime and verifies it. Review the Spotify version and choose **Install and open**. RealWave verifies its Spicetify download, prepares the interface in a separate folder and preserves the original Spotify interface. The first sync can take a while.
+4. Press **Option + Shift + W** on Mac or **Alt + Shift + W** on Windows to switch between RealWave and Spotify. Reopen RealWave after restarting your computer. Use **Repair installation** if a Spotify update replaces the interface.
 
-The interface follows the client language. Portuguese users get Portuguese. Other languages default to English. The local service follows the system locale. The launchers are unsigned scripts. On macOS, Terminal may need permission under **Privacy & Security → App Management**. The installer saves the original Spotify interface before activating RealWave.
+In the manager or **Settings → Language**, choose **Automatic**, **English** or **Português (Brasil)**. Automatic uses the Spotify client locale inside Spotify and the system language in the manager. Portuguese locales use Portuguese, all others use English. Reopen the other window to pick up changes.
 
 ## How recommendations work
 
@@ -52,11 +52,13 @@ Open **Settings → Your music curator → Continue with ChatGPT**, sign in thro
 
 For several reviewed sections the ranking combines 70% local order and 30% curator order before exposure penalties and style balancing. These percentages describe ranking, not listening time. The app rejects IDs outside the supplied candidate list for those reviews. Separate research can suggest additional albums for catalog verification.
 
-## Pause background updates
+## Suggestion schedule and AI pause
 
-In Settings, pause automatic library sync, artist research and AI curation. You can keep searching Spotify, opening discographies, playing music and managing ChatGPT. Followed artists appear in search even if Spotify takes a while to respond.
+In Settings, choose **1, 3, 4, 5 or 7 days**. The interval runs from the start of your personal edition. Personal sections renew together, including the discovery mix, artists to revisit, new releases, highlights, albums to hear at least once, listening suggestions, anniversary picks and playlist suggestions. Changing the interval recomputes the deadline. An overdue edition refreshes when the local service runs again. Weekly listening goals keep their own progress.
 
-In the ChatGPT panel, choose a model and save your preferences. **Reload models** requests the list again. If the request fails, RealWave keeps showing your saved selection.
+The engine prioritizes eligible albums you did not see last time. Some picks can return if the verified catalog is small. **Global Radar** has a separate schedule, starting each Monday in local time. It can retain the last verified edition if fresh evidence is unavailable.
+
+**Pause AI** stops ChatGPT generation and research. Library sync, listening history, metadata lookups, the music map, local ranking, search and playback keep working. You can still manage your ChatGPT connection, choose a model and use **Reload models**. Use **Resume AI** to restart reviews. Earlier research remains available.
 
 ## Spotify compatibility
 
@@ -79,25 +81,17 @@ The local service listens on `127.0.0.1`. Library records, preferences, artwork,
 
 RealWave queries Spotify, MusicBrainz, ListenBrainz and TheAudioDB using relevant music names and identifiers. Enabling ChatGPT can send music preferences, listening summaries, artist and track details, playlist names, descriptions, instructions and candidates to ChatGPT. Web research may send search terms to external sources. Keep your installed files, connection data and library exports private. Share the clean [release downloads](https://github.com/CiprianoAugusto/RealWave/releases).
 
-## Restore Spotify
+## Repair, updates and removal
 
-Quit Spotify. Run the matching command from the extracted folder. Restoration requires the original interface backup for the same Spotify version. RealWave keeps your local data.
+Open RealWave to check Spotify compatibility, look for updates or repair the integration. A warning means a version needs additional validation. The installer checks a separate copy before changing Spotify. A missing client, an incompatible version or a failed validation can prevent activation.
 
-**macOS Terminal**
+**Report a problem** opens a GitHub issue draft after confirmation. The draft includes technical versions, installation state and a diagnostic code. You can review the text and add steps before publishing. Do not include personal data or credentials in screenshots.
 
-```sh
-"./Start RealWave.command" --restore
-```
-
-**Windows Command Prompt**
-
-```bat
-"Start RealWave.cmd" --restore
-```
+Quit Spotify and choose **Restore Spotify** to return to the original interface. This requires a saved original for that exact Spotify version. **Uninstall RealWave** also stops the service and moves the installed application to the system trash. Your local library, settings and support files remain on the computer.
 
 ## Development
 
-Use Node.js 22 with built-in SQLite. The launchers pin Node.js 22.24.0. Packaging also uses Python 3 and zsh on macOS.
+Use Node.js 22 with built-in SQLite. Launchers pin Node.js 22.24.0. Build all three installers on macOS with Python 3, zsh, Apple command line tools and Go 1.24 or later.
 
 ```sh
 npm test
@@ -105,6 +99,4 @@ npm run build
 npm run dist
 ```
 
-The tests use isolated databases and simulated playback. The distribution builder uses an empty seed and connection, verifies the archives and writes three ZIP files to `dist/`. They contain no personal profiles or preinstalled runtimes.
-
-[Report an issue](https://github.com/CiprianoAugusto/RealWave/issues/new) with your operating system, processor, Spotify version and steps to reproduce it. Remove personal data and credentials from screenshots.
+The distribution builder uses an empty seed and connection. It creates two DMGs and a Windows EXE in `dist/`. They contain no user profiles, credentials or preinstalled runtimes. Choose a fresh output directory with `python3 installer/package.py --output PATH`. To build the portable archives instead, add `--zip`. The tests use isolated databases and simulated playback. Native Windows and Apple Silicon playback still need device testing.

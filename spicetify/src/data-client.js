@@ -2,10 +2,8 @@ class RealWaveDataClient {
   constructor(connection,bridge){this.connection=connection;this.bridge=bridge;this.status={online:false};this.overlay={};this.feed=null;this.listeners=new Set();this.profiles=new Map();this.scan=null;this.scanProgress='';this.lastOverlayAt=0;this.lastFeedAt=0;this.currentListen=null;this.listenOutbox=new Map();this.listenSessions=new Map();this.listenWriting=false;this.completedListeningItems=new Set();this.listenPersist=Promise.resolve();this.destroyed=false;}
   async request(path,{method='GET',body,timeout=20000}={}){
     const route=path.split('?')[0];
-    const background=['/v1/import/','/v1/artists/','/v1/releases/','/v1/curator/catalog/'].some(p=>route.startsWith(p))||
-      ['/v1/library/check','/v1/library/followed','/v1/library/finish','/v1/ai/curate','/v1/curator/retry','/v1/graph/expand','/v1/discover/refresh'].includes(route)||
-      (method==='POST'&&route==='/v1/curator/profile');
-    if(this.status.settings?.activityPaused&&background)throw Error(rwText("Background updates are paused. Resume them in Settings."));
+    if(this.status.settings?.activityPaused&&method==='POST'&&['/v1/ai/curate','/v1/curator/retry','/v1/curator/profile'].includes(route))
+      throw Error(rwText("AI curation is paused."));
     if(['/v1/chatgpt/status','/v1/library/overlay','/v1/status'].includes(route))timeout=Math.max(timeout,45000);
     if(['/v1/chatgpt/models','/v1/chatgpt/login','/v1/chatgpt/configure'].includes(route))timeout=Math.max(timeout,90000);
     if(!this.connection)throw Error(rwText("RealWave Data is not installed yet."));
@@ -41,7 +39,7 @@ class RealWaveDataClient {
   }
   async checkLibrary(focus=false){
     const now=Date.now();
-    if(this.destroyed||this.scan||this.checking||!this.status.online||this.status.settings?.activityPaused||now<this.retryLibraryAt)return;
+    if(this.destroyed||this.scan||this.checking||!this.status.online||now<this.retryLibraryAt)return;
     this.checking=true;
     try{
       // A clean distribution has no imported account. Sync first to identify it.
@@ -49,12 +47,12 @@ class RealWaveDataClient {
       if(!this.lastFollowCheck||now-this.lastFollowCheck>=(focus?120000:600000)){
         const read=await this.bridge.call('readFollowed',{accountId:this.accountId});
         if(!read.ok)throw Object.assign(Error(read.error),{retryAt:read.retryAt});
-        if(this.destroyed||this.scan||this.status.settings?.activityPaused)return;
+        if(this.destroyed||this.scan)return;
         const result=await this.request('/v1/library/followed',{method:'POST',body:read.value});
         this.lastFollowCheck=now;
         if(result.changed){this.lastOverlayAt=0;await this.refresh();}
       }
-      if(this.destroyed||this.scan||this.status.settings?.activityPaused)return;
+      if(this.destroyed||this.scan)return;
       if(!this.libraryStatus||this.libraryStatus.session?.state==='running'||now-this.libraryStatus.checkedAt>=6*3600000)
         await this.sync();
       this.libraryFailures=0;
@@ -72,10 +70,10 @@ class RealWaveDataClient {
     await this.refresh();
   }
   async applyStatus(status){
-    const resumed=this.status.settings?.activityPaused&&!status.settings?.activityPaused;
+    const renewed=this.status.settings?.activityPaused!==status.settings?.activityPaused||this.status.settings?.cadenceDays!==status.settings?.cadenceDays;
     this.status=status;
     await this.bridge.call('setActivity',{paused:!!status.settings?.activityPaused});
-    if(resumed){this.lastFollowCheck=0;this.retryLibraryAt=0;this.lastFeedAt=0;this.checkLibrary();}
+    if(renewed)this.lastFeedAt=0;
   }
   async refresh(){
     if(this.destroyed)return;if(this.refreshing){this.refreshAgain=true;return;}this.refreshing=true;
@@ -87,29 +85,26 @@ class RealWaveDataClient {
       if(this.accountId&&(!this.lastOverlayAt||status.libraryRevision!==this.libraryRevision||status.revision!==this.overlayRevision&&Date.now()-this.lastOverlayAt>=180000)){
         const response=await this.request('/v1/library/overlay?accountId='+encodeURIComponent(this.accountId));this.libraryRevision=status.libraryRevision;this.lastOverlayAt=Date.now();if(this.overlayRevision!==response.revision){this.overlay=response.artists;this.overlayRevision=response.revision;RealWaveViewCache.append(this.accountId,'overlay-v8',response).catch(()=>{});}
       }
-      if(this.status.settings?.activityPaused){this.changed();return;}
-      if(this.accountId&&(!this.feed||!this.lastFeedAt||status.curatorPublicationId!==this.lastPublication||status.playlistRevision&&status.playlistRevision!==this.feed.playlistRevision||Date.now()>=(this.feed.nextRefreshAt||Infinity)&&Date.now()-this.lastFeedAt>=60000))await this.discover();
+      if(this.accountId&&(!this.feed||!this.lastFeedAt||status.curatorPublicationId!==this.lastPublication||status.radarRevision!==this.feed.radarRevision||status.edition!==this.lastEdition||status.playlistRevision&&status.playlistRevision!==this.feed.playlistRevision||Date.now()>=(this.feed.nextRefreshAt||Infinity)&&Date.now()-this.lastFeedAt>=60000))await this.discover();
       this.changed();
     }catch(e){this.status={...this.status,online:false,error:e.message};this.changed();}
     finally{this.refreshing=false;if(this.refreshAgain){this.refreshAgain=false;this.refresh();}}
   }
   async discover(force=false){
     if(!this.accountId||this.destroyed)return;
-    if(this.status.settings?.activityPaused&&!force)return this.feed;
     if(this.discovery&&(!force||this.forcing))return this.discovery;
     const request=async()=>{
       const feed=await this.request(force?'/v1/discover/refresh':'/v1/discover?accountId='+encodeURIComponent(this.accountId),force?{method:'POST',body:{accountId:this.accountId},timeout:90000}:{timeout:60000});
       if(this.destroyed||this.discovery!==work)return this.feed;
-      if(feed.id!==this.feed?.id||feed.nextRefreshAt!==this.feed?.nextRefreshAt||feed.playlistRevision!==this.feed?.playlistRevision)
+      if(feed.id!==this.feed?.id||feed.radarRevision!==this.feed?.radarRevision||feed.nextRefreshAt!==this.feed?.nextRefreshAt||feed.playlistRevision!==this.feed?.playlistRevision)
         RealWaveViewCache.append(this.accountId,'feed-v10',feed).catch(()=>{});
-      this.feed=feed;this.lastPublication=this.status.curatorPublicationId;this.lastFeedAt=Date.now();this.changed();return feed;
+      this.feed=feed;this.lastEdition=this.status.edition;this.lastPublication=this.status.curatorPublicationId;this.lastFeedAt=Date.now();this.changed();return feed;
     };
     const work=request();this.discovery=work;this.forcing=force;
     try{return await work;}finally{if(this.discovery===work){this.discovery=null;this.forcing=false;}}
   }
   async profile(id){let previous=this.profiles.get(id);if(!previous){try{previous=await RealWaveViewCache.read(this.accountId,'artist:'+id);if(previous)this.profiles.set(id,previous);}catch{}}if(previous&&previous.revision===this.overlayRevision&&Date.now()-previous.at<86400000)return previous.value;try{const value=await this.request('/v1/artist?id='+encodeURIComponent(id)+'&accountId='+encodeURIComponent(this.accountId));const saved={value,at:Date.now(),revision:this.overlayRevision};this.profiles.set(id,saved);RealWaveViewCache.append(this.accountId,'artist:'+id,saved).catch(()=>{});return value;}catch(e){if(previous)return previous.value;throw e;}}
   async sync(options={}){
-    if(this.status.settings?.activityPaused)throw Error(rwText("Background updates are paused. Resume them in Settings."));
     if(this.scan)return this.scan;
     this.scan=(async()=>{
       this.scanStage='native';this.scanProgress=rwText("Checking for library changes…");this.changed();
@@ -123,11 +118,11 @@ class RealWaveDataClient {
       const changed=new Set(plan.trackIds),batchTracks=tracks.filter(t=>changed.has(t.id)),liked=new Set(state.likedIds||[]);
       for(let offset=0;offset<batchTracks.length;offset+=400){const batch=batchTracks.slice(offset,offset+400);this.scanProgress=(''+rwText("Saving song changes")+' · ')+Math.min(offset+batch.length,batchTracks.length)+' de '+batchTracks.length;this.changed();await this.request('/v1/import/tracks',{method:'POST',timeout:60000,body:{syncId:plan.syncId,tracks:batch,likedIds:batch.filter(t=>liked.has(t.id)).map(t=>t.id)}});}
       for(const [i,p] of plan.playlists.entries()){
-        if(this.destroyed||this.status.settings?.activityPaused)throw Error(rwText("Check interrupted. Pending tasks will resume."));
+        if(this.destroyed)throw Error(rwText("Check interrupted. Pending tasks will resume."));
         this.scanProgress=(plan.resumed?rwText("Resuming"):rwText("Updating"))+' playlist '+(i+1)+' de '+plan.playlists.length+' · '+(p.name||rwText("Playlist unavailable"));this.changed();
         const response=await this.bridge.call('scanPlaylist',{id:p.id,scanId:plan.syncId});
         if(!response.ok){
-          if(response.status===429||this.status.settings?.activityPaused)throw Object.assign(Error(response.error),{retryAt:response.retryAt});
+          if(response.status===429)throw Object.assign(Error(response.error),{retryAt:response.retryAt});
           await this.request('/v1/library/failed',{method:'POST',body:{syncId:plan.syncId,playlistId:p.id,error:response.error}});continue;}
         await this.request('/v1/import/playlist',{method:'POST',timeout:60000,body:{syncId:plan.syncId,...response.value}});
       }
