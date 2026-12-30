@@ -2,7 +2,7 @@
 
 **If you hate the way every music streaming service recommends songs, you’re in good company.**
 
-Followed a jazz artist years ago and spent this month playing pagode and K-pop? Your next recommendations should reflect that change. RealWave gives you a separate discovery mix inside Spotify Desktop, shows you why artists match, and lets you steer what comes next.
+Followed a jazz artist years ago and spent this month playing K-pop? Your next recommendations should reflect that change. RealWave gives you a separate discovery mix inside Spotify Desktop, shows you why artists match, and lets you steer what comes next.
 
 RealWave is free to download. It’s an independent project built with [Spicetify](https://spicetify.app/). It uses Spotify for playback and leaves Spotify’s own recommendation system unchanged. You can **connect ChatGPT to improve music research and review recommendations**.
 
