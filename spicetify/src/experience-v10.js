@@ -1,5 +1,5 @@
   // Keep graph nodes on screen while an independently computed, persisted map loads.
-  let rwGraphMessage='',rwGraphError=false,rwExpansion=null,rwChatGPT=null,rwChatGPTAt=0,rwChatGPTModelsAt=0,rwChatGPTBusy=false,rwAIAction=false,rwV10Disposed=false;
+  let rwGraphMessage='',rwGraphError=false,rwExpansion=null,rwChatGPT=null,rwChatGPTAt=0,rwChatGPTModelsAt=0,rwChatGPTBusy=false,rwChatGPTQueued="",rwAIAction=false,rwV10Disposed=false;
   const rwGraphMemory=new Map(),rwGraphViewKey=()=>[rwData?.accountId,rwMapFocus,rwGraphLimit,rwMapGenre,rwMapCountry,rwMapUnheard].join('|');
   function rwGraphProgress(){
     const scope=rwFullGraph?$('#modal'):$('#main'),status=scope?.querySelector('#rwGraphProgress'),button=scope?.querySelector('[data-action=rwGraphMore]');
@@ -81,7 +81,7 @@
 
   // The only AI connection is the user's official Continue with ChatGPT login.
   function rwChatGPTPanel(){const c=rwChatGPT,j=c?.curationState?.jobs?.[0],running=j&&['queued','running'].includes(j.status),profile=c?.curationState?.curation;
-    return `<section class="panel mt rw-chatgpt" id="rwChatGPT"><div class="section-head"><div><p class="eyebrow">${rwText("MUSIC CURATION")}</p><h2>${rwText("ChatGPT in RealWave")}</h2></div><span class="badge">${c?.configured?rwText("ACTIVE"):c?.connected?rwText("CONNECTED"):rwText("OPTIONAL")}</span></div><p class="muted">${rwText("Explore connections between artists you follow, your listening and your own playlists.")}</p><p class="muted compact">${rwText("Connecting may send this musical context to ChatGPT for background curation. Your plan limits apply. RealWave cannot read your chats.")}</p>${!c?.connected?`<div class="toolbar">${btn('rwChatGPTConnect',c?.pending?rwText("Continue in browser"):rwText("Continue with ChatGPT"),'rw-chatgpt-login',rwAIAction?'disabled':'')}</div>${c?.pending?('<p role="status">'+rwText("Finish authorization in Chrome. Your connection will appear here automatically.")+'</p>'):''}`:`<p class="compact">${E(c.email||rwText("ChatGPT account connected"))}</p><form id="rwChatGPTSettings" class="form"><label>${rwText("Model")}<select name="model"><option value="">${rwText("Automatic · prefer a lightweight model")}</option>${(c.models||[]).map(m=>`<option value="${E(m.id)}" ${m.id===c.model?'selected':''}>${E(m.name)}</option>`).join('')}</select></label><label>${rwText("Daily curation limit")}<select name="dailyLimit">${[1,2,4,8,12].map(n=>`<option value="${n}" ${n===(c.dailyLimit||4)?'selected':''}>${n}</option>`).join('')}</select></label><label class="rw-check"><input type="checkbox" name="enabled" ${c.enabled?'checked':''}><span>${rwText("Automatic curation")}</span></label><label class="rw-check"><input type="checkbox" name="webSearch" ${c.webSearch?'checked':''}><span>${rwText("Search the web for reviews and context when available")}</span></label><div class="toolbar"><button class="secondary" ${rwAIAction?'disabled':''}>${rwText("Save")}</button>${btn('rwAICurate',running?rwText("Preparing suggestions…"):rwText("Start curation now"),'secondary',running||!c.configured||rwAIAction?'disabled':'')}${btn('rwChatGPTConnect',rwText("Reconnect"),'subtle',rwAIAction?'disabled':'')}</div></form><p class="muted compact">${c.curationState?.usedToday||0} de ${c.dailyLimit||4} ${rwText("requests in the last 24 hours. Curation follows your refresh interval.")}</p>`}${c?.error?`<p class="notice">${E(c.error)}</p>`:''}${j?.status==='failed'?`<p class="notice">${E(j.payload?.error||rwText("Curation could not finish. Try again."))}</p>`:running?('<p class="rw-ai-working" role="status"><span class="rw-node-loading"></span> '+rwText("Finding new musical connections… Keep listening while we work.")+'</p>'):''}${profile?.profile?`<details class="rw-ai-profile"><summary>${rwText("A curator’s take on your taste")}</summary><p>${E(profile.profile)}</p><p class="muted compact">${new Date(profile.createdAt).toLocaleDateString(rwText.locale)} · ${rwText("Curation helps rank artists that match your taste.")}</p></details>`:''}</section>`;
+    return `<section class="panel mt rw-chatgpt" id="rwChatGPT"><div class="section-head"><div><p class="eyebrow">${rwText("MUSIC CURATION")}</p><h2>${rwText("ChatGPT in RealWave")}</h2></div><span class="badge">${c?.configured?rwText("ACTIVE"):c?.connected?rwText("CONNECTED"):rwText("OPTIONAL")}</span></div><p class="muted">${rwText("Explore connections between artists you follow, your listening and your own playlists.")}</p><p class="muted compact">${rwText("Connecting may send this musical context to ChatGPT for background curation. Your plan limits apply. RealWave cannot read your chats.")}</p>${!c?.connected?`<div class="toolbar">${btn('rwChatGPTConnect',c?.pending?rwText("Continue in browser"):rwText("Continue with ChatGPT"),'rw-chatgpt-login',rwAIAction?'disabled':'')}</div>${c?.pending?('<p role="status">'+rwText("Finish authorization in Chrome. Your connection will appear here automatically.")+'</p>'):''}`:`<p class="compact">${E(c.email||rwText("ChatGPT account connected"))}</p><form id="rwChatGPTSettings" class="form">${rwModelPicker(c)}<label>${rwText("Daily curation limit")}<select name="dailyLimit">${[1,2,4,8,12].map(n=>`<option value="${n}" ${n===(c.dailyLimit||4)?'selected':''}>${n}</option>`).join('')}</select></label><label class="rw-check"><input type="checkbox" name="enabled" ${c.enabled?'checked':''}><span>${rwText("Automatic curation")}</span></label><label class="rw-check"><input type="checkbox" name="webSearch" ${c.webSearch?'checked':''}><span>${rwText("Search the web for reviews and context when available")}</span></label><div class="toolbar"><button class="secondary" ${rwAIAction?'disabled':''}>${rwText("Save")}</button>${btn('rwAICurate',running?rwText("Preparing suggestions…"):rwText("Start curation now"),'secondary',running||!c.configured||rwAIAction?'disabled':'')}${btn('rwChatGPTConnect',rwText("Reconnect"),'subtle',rwAIAction?'disabled':'')}</div></form><p class="muted compact">${c.curationState?.usedToday||0} de ${c.dailyLimit||4} ${rwText("requests in the last 24 hours. Curation follows your refresh interval.")}</p>`}${c?.error?`<p class="notice">${E(c.error)}</p>`:''}${j?.status==='failed'?`<p class="notice">${E(j.payload?.error||rwText("Curation could not finish. Try again."))}</p>`:running?('<p class="rw-ai-working" role="status"><span class="rw-node-loading"></span> '+rwText("Finding new musical connections… Keep listening while we work.")+'</p>'):''}${profile?.profile?`<details class="rw-ai-profile"><summary>${rwText("A curator’s take on your taste")}</summary><p>${E(profile.profile)}</p><p class="muted compact">${new Date(profile.createdAt).toLocaleDateString(rwText.locale)} · ${rwText("Curation helps rank artists that match your taste.")}</p></details>`:''}</section>`;
   }
   document.addEventListener('change',e=>{
     const form=e.target.closest?.('#rwCuratorConnection');if(form)form.dataset.dirty='true';
@@ -93,29 +93,70 @@
     const status=node.querySelector('#rwCuratorStatus'),fresh=next.querySelector('#rwCuratorStatus');
     if(status&&fresh&&!status.isEqualNode(fresh))status.replaceChildren(...fresh.cloneNode(true).childNodes);
     if(node.isEqualNode(next))return;
-    if(node.querySelector('form[data-dirty]')||node.contains(root.activeElement))return;
+    if(node.querySelector('form[data-dirty]')||node.contains(root.activeElement)){
+      // A refresh may finish while the user is editing other preferences.
+      const picker=node.querySelector('#rwModelPicker'),updated=next.querySelector('#rwModelPicker');
+      if(picker&&updated&&!picker.isEqualNode(updated)){
+        const chosen=picker.querySelector('select').value,select=updated.querySelector('select');
+        if(chosen&&[...select.options].some(o=>o.value===chosen))select.value=chosen;
+        picker.replaceWith(updated);
+      }
+      return;
+    }
     node.replaceWith(next);
   }
-  async function rwLoadChatGPT(force=false){
+  function rwModelPicker(c){
+    const options=[...(c.models||[])];
+    const absent=c.model&&!options.some(m=>m.id===c.model);
+    if(absent)options.unshift({id:c.model,name:c.model});
+    const hint=c.modelsLoading?rwText("Loading models…"):c.modelsError||
+      (absent&&c.models?.length?rwText("Your saved model is unavailable. Choose another model."):'');
+    return `<div id="rwModelPicker"><label>${rwText("Model")}<select name="model" required>
+      ${!c.model?'<option value="" disabled selected>'+rwText("Choose a model")+'</option>':''}
+      ${options.map(m=>`<option value="${E(m.id)}" ${m.id===c.model?'selected':''}>${E(m.name||m.id)}</option>`).join('')}
+      </select></label><div class="toolbar">${btn('rwRefreshModels',rwText("Reload models"),'subtle',c.modelsLoading?'disabled':'')}</div>
+      <div class="muted compact" role="status">${E(hint)}</div></div>`;
+  }
+  async function rwLoadChatGPT(force=false,refreshModels=false){
     const account=rwData?.accountId;
-    if(!account||rwChatGPTBusy||rwV10Disposed||!force&&Date.now()-rwChatGPTAt<10000)return;
+    if(!account||rwV10Disposed||!force&&Date.now()-rwChatGPTAt<10000)return;
+    if(rwChatGPTBusy){
+      if(refreshModels||rwAIAction)rwChatGPTQueued=refreshModels?'models':rwChatGPTQueued||'status';
+      return;
+    }
+    const current=()=>!rwV10Disposed&&account===rwData?.accountId;
     rwChatGPTBusy=true;
     try{
       const next=await rwLocal('/v1/chatgpt/status?accountId='+encodeURIComponent(account));
-      if(next.connected&&!next.models?.length){
-        if(rwChatGPT?.connected&&rwChatGPT.email===next.email)next.models=rwChatGPT.models;
-        if(Date.now()-rwChatGPTModelsAt>60000){
-          rwChatGPTModelsAt=Date.now();
-          try{const {models}=await rwLocal('/v1/chatgpt/models?accountId='+encodeURIComponent(account));if(models?.length)next.models=models;}catch{}
-        }
-      }
-      if(rwV10Disposed||account!==rwData?.accountId)return;
+      if(!current())return;
+      const same=rwChatGPT?.connected&&next.connected&&rwChatGPT.musicAccountId===next.musicAccountId&&rwChatGPT.email===next.email;
+      if(same)next.modelsError=rwChatGPT.modelsError;
+      const fetchModels=next.connected&&(refreshModels||!next.models?.length&&(!same||Date.now()-rwChatGPTModelsAt>60000));
+      next.modelsLoading=fetchModels;
       rwChatGPT=next;rwChatGPTAt=Date.now();rwChatGPTPaint();
-    }catch{if(!rwChatGPT){rwChatGPT={error:rwText("Unable to check connection. Check the local service.")};rwChatGPTPaint();}}
-    finally{rwChatGPTBusy=false;}
+      if(fetchModels){
+        try{
+          const {models}=await rwLocal('/v1/chatgpt/models?accountId='+encodeURIComponent(account)+(refreshModels?'&refresh=1':''));
+          if(!models?.length)throw Error(rwText("No models available for this ChatGPT account."));
+          next.models=models;next.modelsError='';
+        }catch(error){next.modelsError=rwText("Could not load models.")+' '+error.message;}
+        rwChatGPTModelsAt=Date.now();next.modelsLoading=false;
+        if(current())rwChatGPTPaint();
+      }
+    }catch{
+      if(current()){
+        const previous=rwChatGPT?.musicAccountId===account?rwChatGPT:{};
+        rwChatGPT={...previous,statusUnavailable:true,error:rwText("Unable to check connection. Check the local service.")};
+        rwChatGPTPaint();
+      }
+    }finally{
+      rwChatGPTBusy=false;
+      if(rwChatGPTQueued){const queued=rwChatGPTQueued;rwChatGPTQueued='';rwLoadChatGPT(true,queued==='models');}
+    }
   }
   const rwSettingsV10=settings;settings=()=>{setTimeout(()=>rwLoadChatGPT().catch(()=>{}),0);return rwSettingsV10()+rwChatGPTPanel();};
   const rwHandleV10=handle;handle=async(action,b)=>{
+    if(action==='rwRefreshModels'){await rwLoadChatGPT(true,true);return;}
     if(action==='rwGraphRetry'){rwGraphError=false;await rwLoadNeighbors({refresh:true});return;}
     if(action==='rwMapFocus'){rwExpansion=null;rwGraphMessage=rwText("Loading another artist…");rwGraphError=false;rwGraphProgress();}
     if(action==='rwChatGPTConnect'||action==='rwAICurate'){
@@ -123,7 +164,7 @@
     }
     return rwHandleV10(action,b);
   };
-  document.addEventListener('submit',safe(async e=>{if(e.target.id!=='rwChatGPTSettings')return;e.preventDefault();if(rwAIAction)return;const f=new FormData(e.target);rwAIAction=true;try{await rwLocal('/v1/chatgpt/configure',{model:String(f.get('model')),dailyLimit:Number(f.get('dailyLimit')),enabled:f.has('enabled'),webSearch:f.has('webSearch')});await rwLoadChatGPT(true);toast(rwText("Curation preferences saved."));}finally{rwAIAction=false;rwChatGPTPaint();}}));
+  document.addEventListener('submit',safe(async e=>{if(e.target.id!=='rwChatGPTSettings')return;e.preventDefault();if(rwAIAction)return;const f=new FormData(e.target);rwAIAction=true;try{await rwLocal('/v1/chatgpt/configure',{...(f.get('model')?{model:f.get('model')}:{}),dailyLimit:Number(f.get('dailyLimit')),enabled:f.has('enabled'),webSearch:f.has('webSearch')});await rwLoadChatGPT(true);toast(rwText("Curation preferences saved."));}finally{rwAIAction=false;rwChatGPTPaint();}}));
   const rwV10Timer=setInterval(()=>{if(page==='settings'&&!document.hidden)rwLoadChatGPT(true).catch(()=>{});},4000);
 
   const rwCuratorNotes=new Map();

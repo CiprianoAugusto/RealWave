@@ -6,13 +6,13 @@ Followed a jazz artist years ago and spent this month playing K-pop? Your next r
 
 RealWave is free to download. It’s an independent project built with [Spicetify](https://spicetify.app/). It uses Spotify for playback and leaves Spotify’s own recommendation system unchanged. You can **connect ChatGPT to improve music research and review recommendations**.
 
-## Download RealWave 0.17.0
+## Download RealWave 0.17.1
 
 | Computer | Download | Open after extracting |
 | --- | --- | --- |
-| Mac with an Intel processor | [Mac Intel](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.17.0/RealWave-Mac-Intel-0.17.0.zip) | `Start RealWave.command` |
-| Mac with an Apple chip | [Mac Apple Silicon](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.17.0/RealWave-Mac-Apple-Silicon-0.17.0.zip) | `Start RealWave.command` |
-| Windows x64 | [Windows x64](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.17.0/RealWave-Windows-x64-0.17.0.zip) | `Start RealWave.cmd` |
+| Mac with an Intel processor | [Mac Intel](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.17.1/RealWave-Mac-Intel-0.17.1.zip) | `Start RealWave.command` |
+| Mac with an Apple chip | [Mac Apple Silicon](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.17.1/RealWave-Mac-Apple-Silicon-0.17.1.zip) | `Start RealWave.command` |
+| Windows x64 | [Windows x64](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.17.1/RealWave-Windows-x64-0.17.1.zip) | `Start RealWave.cmd` |
 
 On a Mac, check **Apple menu → About This Mac**. On Windows, use Spotify’s direct desktop installer. The Microsoft Store edition is unsupported.
 
@@ -51,6 +51,12 @@ Open **Settings → Your music curator → Continue with ChatGPT**, sign in thro
 **Without AI, some sections can be empty or show only previously saved results.** Custom playlist instructions need an independent review with supporting sources. Basic matching cannot verify those instructions. The local calendar can still show known anniversaries. Global Radar covers music beyond your personal preferences.
 
 For several reviewed sections the ranking combines 70% local order and 30% curator order before exposure penalties and style balancing. These percentages describe ranking, not listening time. The app rejects IDs outside the supplied candidate list for those reviews. Separate research can suggest additional albums for catalog verification.
+
+## Pause background updates
+
+In Settings, pause automatic library sync, artist research and AI curation. You can keep searching Spotify, opening discographies, playing music and managing ChatGPT. Followed artists appear in search even if Spotify takes a while to respond.
+
+In the ChatGPT panel, choose a model and save your preferences. **Reload models** requests the list again. If the request fails, RealWave keeps showing your saved selection.
 
 ## Spotify compatibility
 

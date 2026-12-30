@@ -16,7 +16,7 @@ html=html.replace('RealWave Desktop · 0.2','RealWave · Spotify Skin').replace(
 html=html.replace(/<nav>[\s\S]*?<\/nav>/,'<nav><button data-page="discover">✦ <span>Descobrir</span></button><button data-page="library">▤ <span>Biblioteca</span></button></nav>');
 html=html.replace(/<div class="side-caption">[\s\S]*?<div id="sideCollections"><\/div>/,'<div id="sideCollections" hidden></div>');
 html=html.replace('data-action="connect" class="connect"','data-action="rwSettings" class="connect" aria-label="Perfil e configurações"');
-html=html.replace('⚙ Conta e recursos','⚙ Configurações').replace('RealWave · Spotify Skin','RealWave · 0.17');
+html=html.replace('⚙ Conta e recursos','⚙ Configurações').replace('RealWave · Spotify Skin','RealWave · '+require('../../package.json').version);
 html=html.replace('data-action="sync" class="subtle">↻ Sincronizar','data-action="rwSyncData" class="subtle">↻ Sync RealWave Data');
 html=html.replace('<div class="brand"><span>≈</span>', '<div class="brand"><span>'+brandIcon+'</span>');
 html=html.replace('</nav>','<button data-page="listening">◷ <span>Para ouvir</span></button><button data-page="graph">⌘ <span>Mapa da música</span></button><button data-page="recommendations">◴ <span>Histórico de indicações</span></button></nav>');

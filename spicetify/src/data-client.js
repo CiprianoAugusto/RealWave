@@ -1,20 +1,38 @@
 class RealWaveDataClient {
   constructor(connection,bridge){this.connection=connection;this.bridge=bridge;this.status={online:false};this.overlay={};this.feed=null;this.listeners=new Set();this.profiles=new Map();this.scan=null;this.scanProgress='';this.lastOverlayAt=0;this.lastFeedAt=0;this.currentListen=null;this.listenOutbox=new Map();this.listenSessions=new Map();this.listenWriting=false;this.completedListeningItems=new Set();this.listenPersist=Promise.resolve();this.destroyed=false;}
   async request(path,{method='GET',body,timeout=20000}={}){
-    if(this.status.settings?.activityPaused&&!['/v1/status','/v1/settings','/v1/history','/v1/recommendations/history','/v1/artwork','/v1/graph?','/v1/graph/neighbors?','/v1/graph/job?','/v1/genre/artists?','/v1/library/status','/v1/library/overlay','/v1/taste?','/v1/curator/profile?','/v1/preferences','/v1/targets','/v1/listening'].some(p=>path.startsWith(p)))throw Error(rwText("RealWave paused. Resume activity in Settings."));
+    const route=path.split('?')[0];
+    const background=['/v1/import/','/v1/artists/','/v1/releases/','/v1/curator/catalog/'].some(p=>route.startsWith(p))||
+      ['/v1/library/check','/v1/library/followed','/v1/library/finish','/v1/ai/curate','/v1/curator/retry','/v1/graph/expand','/v1/discover/refresh'].includes(route)||
+      (method==='POST'&&route==='/v1/curator/profile');
+    if(this.status.settings?.activityPaused&&background)throw Error(rwText("Background updates are paused. Resume them in Settings."));
+    if(['/v1/chatgpt/status','/v1/library/overlay','/v1/status'].includes(route))timeout=Math.max(timeout,45000);
+    if(['/v1/chatgpt/models','/v1/chatgpt/login','/v1/chatgpt/configure'].includes(route))timeout=Math.max(timeout,90000);
     if(!this.connection)throw Error(rwText("RealWave Data is not installed yet."));
-    const response=await fetch('http://127.0.0.1:'+this.connection.port+path,{method,headers:{'Content-Type':'application/json','X-RealWave-Token':this.connection.token},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(timeout)});
-    const data=await response.json();if(!response.ok)throw Error(data.error||rwText("The local RealWave service failed."));return data;
+    try{
+      const response=await fetch('http://127.0.0.1:'+this.connection.port+path,{method,headers:{'Content-Type':'application/json','X-RealWave-Token':this.connection.token},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(timeout)});
+      const data=await response.json();if(!response.ok)throw Error(data.error||rwText("The local RealWave service failed."));return data;
+    }catch(error){
+      if(error.name==='TimeoutError')throw Error(rwText("The local service took too long. Please try again."));
+      throw error;
+    }
   }
   onChange(fn){this.listeners.add(fn);return()=>this.listeners.delete(fn);}
   changed(){for(const fn of this.listeners)fn(this);}
   async connect(){
     this.accountId=(await this.bridge.call('state')).value.user?.id;
+    // Read the pause setting before computing library statistics on a cold database.
+    const revision=this.activityRevision;
+    const ready=this.request('/v1/status').then(async status=>{
+      if(this.destroyed||revision!==this.activityRevision)return;
+      await this.applyStatus(status);this.changed();
+    }).catch(()=>{});
     try{const cached=await RealWaveViewCache.read(this.accountId,'feed-v10');if(cached){this.feed=cached;this.changed();}}catch{}
     try{const saved=await RealWaveViewCache.read(this.accountId,'overlay-v8');if(saved){this.overlay=saved.artists;this.overlayRevision=saved.revision;this.changed();}}catch{}
     const saved=await RealWaveViewCache.read(this.accountId,'listening-outbox-v1').catch(()=>null);for(const e of saved?.events||[])if(e.accountId===this.accountId){this.listenOutbox.set(e.id,e);this.listenSessions.set(e.id,e);}this.drainListens();
     this.unsubscribe=this.bridge.onEvent(e=>{if(e.type==='playback')this.observe(e.state);if(e.type==='progress'&&this.scan&&this.scanStage==='native'){this.scanProgress=e.message;this.changed();}});
     this.listenTimer=setInterval(async()=>{try{const state=await this.bridge.call('player');if(state.ok)this.observe(state.value);this.drainListens();}catch{}},5000);
+    await ready;if(this.destroyed)return;
     await this.refresh();if(this.accountId)try{this.libraryStatus=await this.request('/v1/library/status?accountId='+encodeURIComponent(this.accountId));}catch{}this.changed();this.timer=setInterval(()=>this.refresh().catch(()=>{}),30000);
     this.onFocus=()=>{if(!globalThis.document?.hidden)this.checkLibrary(true);};
     globalThis.addEventListener?.('focus',this.onFocus);
@@ -46,15 +64,30 @@ class RealWaveDataClient {
       this.scanProgress=e.message;this.changed();
     }finally{this.checking=false;}
   }
+  async setPaused(activityPaused){
+    const saved=await this.request('/v1/settings',{method:'POST',body:{activityPaused}});
+    this.activityRevision=(this.activityRevision||0)+1;
+    await this.applyStatus({...this.status,settings:{...this.status.settings,...saved}});
+    this.changed();
+    await this.refresh();
+  }
+  async applyStatus(status){
+    const resumed=this.status.settings?.activityPaused&&!status.settings?.activityPaused;
+    this.status=status;
+    await this.bridge.call('setActivity',{paused:!!status.settings?.activityPaused});
+    if(resumed){this.lastFollowCheck=0;this.retryLibraryAt=0;this.lastFeedAt=0;this.checkLibrary();}
+  }
   async refresh(){
     if(this.destroyed)return;if(this.refreshing){this.refreshAgain=true;return;}this.refreshing=true;
     try{
-      const status=await this.request('/v1/status?accountId='+encodeURIComponent(this.accountId||''),{timeout:8000});const resumed=this.status.settings?.activityPaused&&!status.settings?.activityPaused;
-      this.status=status;await this.bridge.call('setActivity',{paused:!!status.settings?.activityPaused});if(resumed){this.lastFollowCheck=0;this.retryLibraryAt=0;this.lastFeedAt=0;this.checkLibrary();}
-      if(status.settings?.activityPaused){this.changed();return;}
+      const revision=this.activityRevision;
+      const status=await this.request('/v1/status?accountId='+encodeURIComponent(this.accountId||''),{timeout:45000});
+      if(this.activityRevision!==revision)return;
+      await this.applyStatus(status);
       if(this.accountId&&(!this.lastOverlayAt||status.libraryRevision!==this.libraryRevision||status.revision!==this.overlayRevision&&Date.now()-this.lastOverlayAt>=180000)){
         const response=await this.request('/v1/library/overlay?accountId='+encodeURIComponent(this.accountId));this.libraryRevision=status.libraryRevision;this.lastOverlayAt=Date.now();if(this.overlayRevision!==response.revision){this.overlay=response.artists;this.overlayRevision=response.revision;RealWaveViewCache.append(this.accountId,'overlay-v8',response).catch(()=>{});}
       }
+      if(this.status.settings?.activityPaused){this.changed();return;}
       if(this.accountId&&(!this.feed||!this.lastFeedAt||status.curatorPublicationId!==this.lastPublication||status.playlistRevision&&status.playlistRevision!==this.feed.playlistRevision||Date.now()>=(this.feed.nextRefreshAt||Infinity)&&Date.now()-this.lastFeedAt>=60000))await this.discover();
       this.changed();
     }catch(e){this.status={...this.status,online:false,error:e.message};this.changed();}
@@ -62,6 +95,7 @@ class RealWaveDataClient {
   }
   async discover(force=false){
     if(!this.accountId||this.destroyed)return;
+    if(this.status.settings?.activityPaused&&!force)return this.feed;
     if(this.discovery&&(!force||this.forcing))return this.discovery;
     const request=async()=>{
       const feed=await this.request(force?'/v1/discover/refresh':'/v1/discover?accountId='+encodeURIComponent(this.accountId),force?{method:'POST',body:{accountId:this.accountId},timeout:90000}:{timeout:60000});
@@ -75,7 +109,7 @@ class RealWaveDataClient {
   }
   async profile(id){let previous=this.profiles.get(id);if(!previous){try{previous=await RealWaveViewCache.read(this.accountId,'artist:'+id);if(previous)this.profiles.set(id,previous);}catch{}}if(previous&&previous.revision===this.overlayRevision&&Date.now()-previous.at<86400000)return previous.value;try{const value=await this.request('/v1/artist?id='+encodeURIComponent(id)+'&accountId='+encodeURIComponent(this.accountId));const saved={value,at:Date.now(),revision:this.overlayRevision};this.profiles.set(id,saved);RealWaveViewCache.append(this.accountId,'artist:'+id,saved).catch(()=>{});return value;}catch(e){if(previous)return previous.value;throw e;}}
   async sync(options={}){
-    if(this.status.settings?.activityPaused)throw Error(rwText("RealWave paused. Resume activity in Settings."));
+    if(this.status.settings?.activityPaused)throw Error(rwText("Background updates are paused. Resume them in Settings."));
     if(this.scan)return this.scan;
     this.scan=(async()=>{
       this.scanStage='native';this.scanProgress=rwText("Checking for library changes…");this.changed();

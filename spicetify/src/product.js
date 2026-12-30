@@ -65,7 +65,31 @@
   };
   const rwNativeNav=nav;
   add=function(id){modal(`<h2>${rwText("Add song to playlist")}</h2><div class="choose-list">${S.playlists.filter(p=>p.name?.trim()&&writable(p)).map(p=>`<div class="list-row"><div class="list-info"><b>${E(p.name)}</b></div>${btn('addRemote',rwText("Add +"),'secondary','data-id="'+E(p.id)+'" data-track="'+E(id)+'"')}</div>`).join('')||('<p class="muted">'+rwText("No editable playlists found in this sync.")+'</p>')}</div>`);};
-  catalog=function(){modal(`<h2>${rwText("Find music")}</h2><form id="catalogForm" class="form"><div class="form-row"><label>${rwText("Search|1009")}<input name="q" required placeholder="${rwText("Artist, album or track")}"></label><label>${rwText("Type")}<select name="type"><option value="artist">${rwText("Artists")}</option><option value="album">${rwText("Albums")}</option><option value="track">${rwText("Songs")}</option></select></label></div><button class="primary">${rwText("Search")}</button></form><div id="catalogResults" class="mt"></div>`);$('#catalogForm').onsubmit=safe(async e=>{e.preventDefault();const f=new FormData(e.target),type=f.get('type');$('#catalogResults').textContent=rwText("Searching catalog…");const result=await call('search',{q:f.get('q'),type});await load(false);$('#catalogResults').innerHTML=result.items.length?(type==='artist'?rwArtistCards(result.items):type==='album'?rwAlbumCards(result.items):rwTrackRows(result.items)):rwEmpty(rwText("No matches"));});};
+  catalog=function(){modal(`<h2>${rwText("Find music")}</h2><form id="catalogForm" class="form"><div class="form-row"><label>${rwText("Search|1009")}<input name="q" required placeholder="${rwText("Artist, album or track")}"></label><label>${rwText("Type")}<select name="type"><option value="artist">${rwText("Artists")}</option><option value="album">${rwText("Albums")}</option><option value="track">${rwText("Songs")}</option></select></label></div><button class="primary">${rwText("Search")}</button></form><div id="catalogResults" class="mt"></div>`);
+    let sequence=0;
+    $('#catalogForm').onsubmit=safe(async e=>{
+      e.preventDefault();
+      const form=new FormData(e.target),type=form.get('type'),q=String(form.get('q')).trim();
+      const output=$('#catalogResults'),request=++sequence;
+      const active=()=>sequence===request&&output===$('#catalogResults');
+      const key=name=>String(name||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+      const query=key(q);
+      const followed=type==='artist'&&query?Object.values(S.artists||{}).filter(a=>rwFollowed(a)&&rwSpotifyId(a)&&key(a.name).includes(query))
+        .sort((a,b)=>Number(key(b.name)===query)-Number(key(a.name)===query)).slice(0,20):[];
+      const local=followed.length?rwArtistCards(followed):'';
+      output.innerHTML=local+'<p role="status">'+rwText("Searching catalog…")+'</p>';
+      try{
+        const result=await call('search',{q,type});
+        if(!active())return;
+        const seen=new Set(followed.map(rwSpotifyId));
+        const items=type==='artist'?[...followed,...result.items.filter(a=>!seen.has(rwSpotifyId(a)))]:result.items;
+        output.innerHTML=items.length?(type==='artist'?rwArtistCards(items):type==='album'?rwAlbumCards(items):rwTrackRows(items)):rwEmpty(rwText("No matches"));
+        load(false).catch(()=>{});
+      }catch(error){
+        if(active())output.innerHTML=local+'<p class="notice" role="alert">'+E(error.message)+' '+rwText("Try searching again.")+'</p>';
+      }
+    });
+  };
   nav=(next,id=null)=>{if(next==='artists'||next==='playlists'){rwLibraryTab=next;rwNativeNav('library',id);}else if(next==='collections')rwNativeNav('library');else rwNativeNav(next,id);};
   const rwLoad=load;load=async(renderNow=true)=>{await rwLoad(false);rwMergeGenres();if(renderNow)render();const chip=document.querySelector('.connect');chip.textContent=S.user?.display_name||'RealWave Data';chip.dataset.action='rwSettings';};
   settings=function(){

@@ -371,7 +371,7 @@ class ChatGPTAccount {
                     throw Error(rwText("Invalid configuration."));
                 patch[k] = options[k];
             }
-        if (options.model !== undefined || options.enabled === true && !saved.config.model) {
+        if ((options.model !== undefined && options.model !== saved.config.model) || (options.enabled === true && !saved.config.model)) {
             const items = await this.models();
             const selected = options.model || economyModel(items);
             if (!items.some(m => m.id === selected))

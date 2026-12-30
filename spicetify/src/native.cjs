@@ -73,17 +73,21 @@ class MemoryCache {
   put(key,value,ttl=DAY){this.entries.set(key,{key,value,at:Date.now(),expires:Date.now()+ttl});this.stats.writes++;return value;}
 }
 function createTransport(sp, {cache, getData, notify, now=Date.now}) {
-  let retryAt=getData().nativeApiStatus?.retryAt || 0, chain=Promise.resolve();
+  let retryAt=getData().nativeApiStatus?.retryAt || 0;
+  const queues={catalog:Promise.resolve(),scan:Promise.resolve()};
   const pending=new Map(), artistResults=new Map();
   function need(object, name){if(typeof object?.[name]!=='function')throw Error(`${rwText("This Spotify version does not expose")} ${name}.`);return object[name].bind(object);}
   async function request(label, fn, ttl=7*DAY, force=false) {
     const key='native:'+label, cached=cache.get(key);
     if (!force && cached.found) return cached.value;
-    if(getData().realwaveActivityPaused)throw Error(rwText("RealWave activity paused."));
+    // Library scans are pausable. Spotify playback and catalog reads are interactive.
+    const scan=/^library\/|[?&]rw(?:Scan|Sync)=/.test(label);
+    if(scan&&getData().realwaveActivityPaused)throw Error(rwText("RealWave activity paused."));
     if (pending.has(key)) return pending.get(key);
     if (retryAt>now()) throw Object.assign(Error(rwText("Spotify paused requests. Your local library remains available.")),{status:429,retryAt});
-    const work=chain.then(async()=>{
-      if(getData().realwaveActivityPaused)throw Error(rwText("RealWave activity paused."));
+    const lane=scan?'scan':'catalog';
+    const work=queues[lane].then(async()=>{
+      if(scan&&getData().realwaveActivityPaused)throw Error(rwText("RealWave activity paused."));
       if(retryAt>now())throw Object.assign(Error(rwText("Spotify paused requests.")),{status:429,retryAt});
       try {
         // A native callback that never settles must not block the whole queue.
@@ -101,7 +105,7 @@ function createTransport(sp, {cache, getData, notify, now=Date.now}) {
         throw Object.assign(Error(status===429?rwText("Spotify requested a pause."):`${rwText("Unable to load")} ${label.split('?')[0]}.`),{status,retryAt:status===429?retryAt:undefined});
       }
     });
-    chain=work.catch(()=>{});pending.set(key,work);
+    queues[lane]=work.catch(()=>{});pending.set(key,work);
     work.then(()=>pending.delete(key),()=>pending.delete(key));
     return work;
   }
@@ -362,6 +366,8 @@ function createBridge(sp, {Service, seed={}, restored, persist=()=>{}, now=Date.
   async function call(action,args={}){
     try{
       const p=sp.Player;let value;
+      if(data.realwaveActivityPaused&&['sync','readFollowed','scanPlaylist','enrich'].includes(action))
+        throw Error(rwText("RealWave activity paused."));
       switch(action){
         case 'readFollowed':{
           const user=await transport.api('/me',{force:true});
@@ -389,7 +395,7 @@ function createBridge(sp, {Service, seed={}, restored, persist=()=>{}, now=Date.
         }
         case 'play':{
           if(!args.contextUri&&!args.uris?.length){value=await transport.need(p,'play')();break;}
-          const trackUri=args.trackUri||args.uris?.[0],known=trackUri&&data.tracks[idOf(trackUri)],albumId=args.albumId||known?.albumId||(trackUri===p?.data?.item?.uri?idOf(p.data.item.metadata?.album_uri):null);
+          const trackUri=args.trackUri||args.uris?.[0],known=trackUri&&data.tracks[idOf(trackUri)],albumId=args.albumId||known?.albumId||(trackUri&&trackUri===p?.data?.item?.uri?idOf(p.data.item.metadata?.album_uri):null);
           const contextUri=args.contextUri||(albumId?'spotify:album:'+albumId:trackUri);
           if(sp.Platform.PlayerAPI?.setRepeat)await sp.Platform.PlayerAPI.setRepeat(0);else if(p?.setRepeat)await p.setRepeat(0);
           const options=trackUri&&trackUri!==contextUri?{skipTo:{uri:trackUri}}:{};

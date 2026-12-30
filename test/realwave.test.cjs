@@ -476,3 +476,120 @@ test('distribution excludes the local profile',()=>{
  assert.deepEqual(JSON.parse(code.match(/const REALWAVE_SEED=(.+);/)[1]),{audit:[],operations:[],localTracks:[],_metadata:[]});
  assert.ok(!code.includes('/Users/'));
 });
+
+test('pausing sync still permits fresh searches, followed artist albums and playback',async t=>{
+ const id=artist(1).id,album={uri:'spotify:album:'+artist(2).id,name:'Studio album'};
+ const profile={uri:'spotify:artist:'+id,profile:{name:'Test artist'},discography:{albums:{totalCount:1,items:[album]}}};
+ let played,queries=[];
+ const sp={Platform:{LibraryAPI:{contains:async()=>[true]}},Player:{playUri:async uri=>{played=uri;}},
+  GraphQL:{Definitions:{searchDesktop:'search',queryArtistOverview:'overview'},Request:async op=>{
+   queries.push(op);
+   return op==='search'?{searchV2:{artists:{items:[profile]}}}:{artistUnion:profile};
+  }}};
+ const bridge=createBridge(sp,{Service,seed:{user,artists:{[id]:artist(1)}}});t.after(()=>bridge.destroy());
+ const call=async(action,args)=>{const r=await bridge.call(action,args);assert.equal(r.ok,true,r.error);return r.value;};
+ await call('setActivity',{paused:true});
+ for(const action of ['sync','readFollowed','scanPlaylist'])assert.equal((await bridge.call(action,{accountId:'a'})).ok,false);
+ assert.equal((await call('search',{q:'Test artist',type:'artist'})).items[0].id,id);
+ const view=await call('artist',{id});assert.equal(view.artist.followed,true);
+ assert.equal(view.albums[0].uri,album.uri);
+ assert.equal((await call('discography',{id})).albums[0].uri,album.uri);
+ await call('play',{contextUri:album.uri});
+ assert.equal(played,album.uri);assert.deepEqual(queries,['search','overview']);
+ assert.equal(bridge.service.d.realwaveActivityPaused,true);
+});
+
+const sourceFile=name=>require('node:fs').readFileSync(path.join(__dirname,'../spicetify/src',name),'utf8');
+test('paused client allows manual settings and library access while suspending research',async()=>{
+ const requests=[];
+ const BrowserClient=require('node:vm').runInNewContext(sourceFile('data-client.js')+'\nRealWaveDataClient',{
+  Date,rwText:x=>x,AbortSignal,fetch:async url=>{requests.push(url);return {ok:true,json:async()=>({})};}
+ });
+ const client=new BrowserClient({port:1,token:'test'},{});
+ client.status={online:true,settings:{activityPaused:true}};
+ for(const path of ['chatgpt/status','chatgpt/login','chatgpt/models','chatgpt/configure','artist','album/info','observe','history','library/following'])
+  await client.request('/v1/'+path+'?accountId=a');
+ for(const path of ['ai/curate','curator/retry','library/check','graph/expand','import/tracks','artists/pending','releases/pending','discover/refresh'])
+  await assert.rejects(client.request('/v1/'+path+'?accountId=a'),/paused/);
+ assert.equal(requests.length,9);
+});
+
+test('a pause interrupts background requests without cancelling interactive account access',async()=>{
+ const calls=[];
+ const context={module:{},require:id=>id==='node:async_hooks'?require(id):x=>x,AbortController,AbortSignal,setTimeout,clearTimeout,
+  fetch:async(name,options)=>{calls.push(name);return options.signal;}};
+ require('node:vm').runInNewContext(require('node:fs').readFileSync(path.join(__dirname,'../backend/activity.cjs'),'utf8'),context);
+ const activity=context.module.exports,settings={activityPaused:false};
+ activity.install(()=>settings);
+ const work=await context.fetch('work'),manual=new AbortController();
+ const account=activity.interactiveAccount(async()=>{await Promise.resolve();return context.fetch('models',{signal:manual.signal});});
+ settings.activityPaused=true;activity.pause();
+ assert.equal(work.aborted,true);assert.equal((await account).aborted,false);
+ await assert.rejects(context.fetch('work'),/paused/);
+ assert.deepEqual(calls,['work','models']);
+});
+
+test('model reload exposes failures, preserves saved model and retries explicitly',async()=>{
+ const src=sourceFile('experience-v10.js'),block=src.slice(src.indexOf('  function rwModelPicker'),src.indexOf('  const rwSettingsV10'));
+ let fail=true,urls=[];
+ const ctx={rwText:s=>s,E:String,btn:()=>'',rwChatGPT:null,rwChatGPTAt:0,rwChatGPTModelsAt:0,rwChatGPTBusy:false,rwChatGPTQueued:'',
+  rwData:{accountId:'a'},rwV10Disposed:false,rwAIAction:false,rwChatGPTPaint:()=>{},rwLocal:async url=>{
+    if(url.includes('/status'))return {connected:true,musicAccountId:'a',model:'saved',models:[]};
+    urls.push(url);if(fail)throw Error('catalog unavailable');return {models:[{id:'saved'},{id:'alternative'}]};
+  }};
+ const panel=sourceFile('experience-v11.js');
+ const wrapper=panel.slice(panel.indexOf('  const rwLoadChatGPTV11='),panel.indexOf('  async function rwLoadCuratorSources'));
+ Object.assign(ctx,{page:'settings',$:()=>null});
+ require('node:vm').runInNewContext(block+'\n'+wrapper,ctx);
+ await ctx.rwLoadChatGPT(true);await ctx.rwLoadChatGPT(true);
+ const html=ctx.rwModelPicker(ctx.rwChatGPT);
+ assert.match(html,/value="saved" selected/);assert.match(html,/catalog unavailable/);assert.doesNotMatch(html,/Automatic/);
+ assert.equal(urls.length,1);fail=false;await ctx.rwLoadChatGPT(true,true);
+ assert.match(urls.at(-1),/refresh=1/);assert.match(ctx.rwModelPicker(ctx.rwChatGPT),/value="alternative"/);
+ assert.equal(ctx.rwChatGPT.modelsError,'');
+});
+
+test('editing other preferences never replaces a saved model during a catalog outage',async()=>{
+ const {ChatGPTAccount}=require('../backend/chatgpt-account.cjs');
+ let config={musicAccountId:'a',model:'saved',profile:{id:'test'},settings_version:0};
+ const account=Object.create(ChatGPTAccount.prototype);
+ Object.assign(account,{saved:()=>({config}),persist:value=>{config=value;},status:()=>config,models:async()=>{throw Error('offline');}});
+ await account.configure('a',{webSearch:false,enabled:true,model:'saved'});
+ assert.equal(config.model,'saved');assert.equal(config.enabled,true);
+ await assert.rejects(account.configure('a',{model:'unknown'}),/offline/);
+ account.models=async()=>[{id:'alternative'}];await account.configure('a',{model:'alternative'});
+ assert.equal(config.model,'alternative');
+});
+
+test('a delayed playlist scan cannot block an interactive catalog request',async()=>{
+ const {createTransport,MemoryCache}=require('../spicetify/src/native.cjs');
+ const data={audit:[]},transport=createTransport({},{cache:new MemoryCache(),getData:()=>data,notify:()=>{}});
+ const gate=Promise.withResolvers();
+ const scan=transport.request('/me/tracks?rwSync=123',()=>gate.promise);
+ await Promise.resolve();data.realwaveActivityPaused=true;
+ let finished=false;
+ const lookup=transport.request('/search?q=example',async()=>{finished=true;return {};});
+ await new Promise(resolve=>setImmediate(resolve));
+ const completedBeforeScan=finished;
+ gate.resolve({});await Promise.all([scan,lookup]);
+ assert.equal(completedBeforeScan,true);
+ await assert.rejects(transport.request('/me/tracks?rwSync=123&offset=200',async()=>({})),/paused|pausada/);
+});
+
+test('artist search keeps followed results on failure and ignores stale replies',async()=>{
+ const src=sourceFile('product.js'),block=src.slice(src.indexOf('  catalog=function()'),src.indexOf('  nav=(next,id=null)'));
+ const output={},form={},pending=[],artist={name:'Ártist Local',id:'a',followed:true};
+ const ctx={S:{artists:{a:artist}},modal:()=>{},rwText:s=>s,E:String,safe:f=>f,
+  $:s=>s==='#catalogForm'?form:output,FormData:class{constructor(form){this.get=k=>form[k];}},
+  rwFollowed:a=>a.followed,rwSpotifyId:a=>a.id,rwArtistCards:items=>items.map(i=>i.name).join(','),
+  call:()=>{const p=Promise.withResolvers();pending.push(p);return p.promise;},load:async()=>{}};
+ require('node:vm').runInNewContext(block,ctx);ctx.catalog();
+ const submit=q=>form.onsubmit({preventDefault(){},target:{q,type:'artist'}});
+ const first=submit('artist');assert.match(output.innerHTML,/Ártist Local/);
+ pending[0].reject(Error('unavailable'));await first;
+ assert.match(output.innerHTML,/Ártist Local.*unavailable/);assert.doesNotMatch(output.innerHTML,/Searching/);
+ const stale=submit('slow'),latest=submit('local');
+ pending[2].resolve({items:[artist,{name:'Another',id:'b'}]});await latest;
+ pending[1].reject(Error('late error'));await stale;
+ assert.equal(output.innerHTML,'Ártist Local,Another');
+});

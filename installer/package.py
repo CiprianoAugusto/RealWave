@@ -48,6 +48,11 @@ Getting started
 
 RealWave uses Portuguese or English according to your language settings.
 
+Pausing background updates in Settings stops automatic sync, research and AI
+curation. You can still search Spotify, open albums, play music and manage ChatGPT.
+Choose your model and save your preferences. Use Reload models to retry a failed
+request without changing your saved choice.
+
 ChatGPT and web research
 
 The mix, map, listening history and basic playlist matching work without ChatGPT.
