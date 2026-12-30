@@ -6,6 +6,7 @@ class RealWaveDataClient {
       throw Error(rwText("AI curation is paused."));
     if(['/v1/chatgpt/status','/v1/library/overlay','/v1/status'].includes(route))timeout=Math.max(timeout,45000);
     if(['/v1/chatgpt/models','/v1/chatgpt/login','/v1/chatgpt/configure'].includes(route))timeout=Math.max(timeout,90000);
+    if(['/v1/listening','/v1/listening/suggestions','/v1/additions','/v1/releases/pending'].includes(route))timeout=Math.max(timeout,150000);
     if(!this.connection)throw Error(rwText("RealWave Data is not installed yet."));
     try{
       const response=await fetch('http://127.0.0.1:'+this.connection.port+path,{method,headers:{'Content-Type':'application/json','X-RealWave-Token':this.connection.token},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(timeout)});
@@ -103,7 +104,14 @@ class RealWaveDataClient {
     const work=request();this.discovery=work;this.forcing=force;
     try{return await work;}finally{if(this.discovery===work){this.discovery=null;this.forcing=false;}}
   }
-  async profile(id){let previous=this.profiles.get(id);if(!previous){try{previous=await RealWaveViewCache.read(this.accountId,'artist:'+id);if(previous)this.profiles.set(id,previous);}catch{}}if(previous&&previous.revision===this.overlayRevision&&Date.now()-previous.at<86400000)return previous.value;try{const value=await this.request('/v1/artist?id='+encodeURIComponent(id)+'&accountId='+encodeURIComponent(this.accountId));const saved={value,at:Date.now(),revision:this.overlayRevision};this.profiles.set(id,saved);RealWaveViewCache.append(this.accountId,'artist:'+id,saved).catch(()=>{});return value;}catch(e){if(previous)return previous.value;throw e;}}
+  profile(id){
+    this.pendingProfiles??=new Map();
+    const key=JSON.stringify([this.accountId,this.overlayRevision,id]);
+    if(this.pendingProfiles.has(key))return this.pendingProfiles.get(key);
+    const task=this.loadProfile(id,this.accountId,this.overlayRevision).finally(()=>this.pendingProfiles.delete(key));
+    this.pendingProfiles.set(key,task);return task;
+  }
+  async loadProfile(id,account,revision){let previous=this.profiles.get(id);if(!previous){try{previous=await RealWaveViewCache.read(account,'artist:'+id);if(previous&&this.accountId===account&&!this.profiles.has(id))this.profiles.set(id,previous);}catch{}}if(previous&&previous.revision===revision&&Date.now()-previous.at<86400000)return previous.value;try{const value=await this.request('/v1/artist?id='+encodeURIComponent(id)+'&accountId='+encodeURIComponent(account));if(account!==this.accountId||revision!==this.overlayRevision)return value;const saved={value,at:Date.now(),revision};this.profiles.set(id,saved);RealWaveViewCache.append(account,'artist:'+id,saved).catch(()=>{});return value;}catch(e){if(previous)return previous.value;throw e;}}
   async sync(options={}){
     if(this.scan)return this.scan;
     this.scan=(async()=>{

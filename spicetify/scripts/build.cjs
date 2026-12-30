@@ -50,6 +50,7 @@ const code=[
   'const RealWaveBrand=(()=>{const module={exports:{}};'+read('spicetify/src/brand.cjs')+';return module.exports;})();',
   '// RealWave Spotify Skin. Generated from the approved desktop UI. No eval or remote scripts.',
   'const RealWaveNative=(()=>{const module={exports:{}};'+native+';return module.exports;})();',
+  'const RealWaveRecordings=(()=>{const module={exports:{}};'+read('backend/recordings.cjs')+';return module.exports;})();',
   'const RealWaveModel=(()=>{const module={exports:{}};'+model+';return module.exports;})();',
   'const RealWaveService=(()=>{const Cache=RealWaveNative.MemoryCache,DAY=86400000,randomUUID=()=>crypto.randomUUID();const {track,profile,rank,key}=RealWaveModel;const module={exports:{}};'+service+';return module.exports.Service;})();',
   'const REALWAVE_DONATIONS='+JSON.stringify({

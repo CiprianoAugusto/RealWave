@@ -6,13 +6,13 @@ Followed a jazz artist years ago and spent this month playing K-pop? Your next r
 
 RealWave is free to download. It’s an independent project built with [Spicetify](https://spicetify.app/). It uses Spotify for playback and leaves Spotify’s own recommendation system unchanged. You can **connect ChatGPT to improve music research and review recommendations**.
 
-## Download RealWave 0.19.0
+## Download RealWave 0.20.0
 
 | Computer | Installer | Installation |
 | --- | --- | --- |
-| Mac with an Intel processor | [Mac Intel DMG](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.19.0/RealWave-Mac-Intel-0.19.0.dmg) | Drag RealWave into Applications. |
-| Mac with an Apple chip | [Apple Silicon DMG](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.19.0/RealWave-Mac-Apple-Silicon-0.19.0.dmg) | Drag RealWave into Applications. |
-| Windows x64 | [Windows Setup EXE](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.19.0/RealWave-Setup-0.19.0.exe) | Run Setup to install RealWave for your account and add it to the Start menu. |
+| Mac with an Intel processor | [Mac Intel DMG](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.20.0/RealWave-Mac-Intel-0.20.0.dmg) | Drag RealWave into Applications. |
+| Mac with an Apple chip | [Apple Silicon DMG](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.20.0/RealWave-Mac-Apple-Silicon-0.20.0.dmg) | Drag RealWave into Applications. |
+| Windows x64 | [Windows Setup EXE](https://github.com/CiprianoAugusto/RealWave/releases/download/v0.20.0/RealWave-Setup-0.20.0.exe) | Run Setup to install RealWave for your account and add it to the Start menu. |
 
 On a Mac, check **Apple menu → About This Mac**. The Mac app has a local ad hoc signature and no Apple notarization. The Windows installer is unsigned. Your system may warn you or block the launch. Download only from this repository and check the SHA-256 digest on the release page.
 

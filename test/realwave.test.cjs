@@ -704,3 +704,163 @@ test('the player keeps the active playlist, duplicate track UID and pagination u
  assert.equal((await bridge.call('player')).value.playlist,null);
  assert.equal((await bridge.call('playingPlaylistPage',{id})).ok,false);
 });
+
+test('artist details use targeted reads and honor account-specific updates',t=>{
+ const db=setup(t),id=artist(1).id,exp=require('../backend/experience.cjs');
+ db.libraryArtists=db.genreIndex=()=>assert.fail('unexpected full library read');
+ exp.saveGenres(db,{accountId:'a',artistId:id,genres:['Pagode']});
+ assert.deepEqual(db.artist(id,'a').genres.map(g=>g.name),['pagode']);
+ assert.equal(db.artist(id,'b').genreOverride,false);
+ assert.equal(db.artist(id,'a').followed,true);
+ following(db,'a',artist(1),false);
+ assert.equal(db.artist(id,'a').followed,false);
+ assert.equal(db.artist(id,'b').followed,true);
+});
+test('catalog skips duplicate views but retains new metadata and separate accounts',t=>{
+ const db=setup(t),{catalog}=require('../backend/experience.cjs');
+ const save=(accountId,name)=>catalog(db,{accountId,album:{id:'test'},tracks:[{id:'track',name}]});
+ save('a','A');save('a','A');save('b','A');save('a','B');save('a','B');
+ assert.equal(db.get('SELECT count(*) n FROM listening_catalog').n,3);
+});
+test('desktop changes batch notifications and defer derived state until it is used',async t=>{
+ let updates=0,writes=0,reads=0;
+ const bridge=createBridge({Platform:{}},{Service,seed:{user,likedIds:['saved'],localTracks:[{id:'local'}]},incremental:true,
+   persist:async(snapshot,current)=>{assert.ok(current());assert.equal(snapshot.data.user.id,'a');writes++;}});
+ t.after(()=>bridge.destroy());
+ bridge.onEvent(e=>{if(e.type==='state')updates++;});
+ const original=bridge.service.libraryIds.bind(bridge.service);
+ bridge.service.libraryIds=()=>{reads++;return original();};
+ bridge.service.checkpoint();bridge.service.checkpoint();
+ await bridge.flush();assert.equal(updates,1);assert.equal(writes,1);
+ const state=(await bridge.call('state')).value;
+ assert.equal(reads,0);assert.deepEqual(state.libraryIds,['saved']);
+ assert.equal(state.libraryIds,state.libraryIds);assert.equal(reads,1);
+ assert.equal(state.tracks.local.id,'local');
+});
+function uiSource(name){return require('node:fs').readFileSync(path.join(__dirname,'../spicetify/src',name),'utf8');}
+test('immutable storage writes only changed blocks and skips superseded revisions',async()=>{
+ const storage=require('node:vm').runInNewContext(uiSource('storage.js')+'\nRealWaveStorage',{crypto:require('node:crypto').webcrypto,TextEncoder,setTimeout});
+ const data={user,tracks:Object.fromEntries(Array.from({length:513},(_,i)=>[i,{id:i}]))};
+ const saved=new Map(),store={getKey(key){const req={result:saved.has(key)?key:undefined};queueMicrotask(()=>req.onsuccess());return req;},
+   add(block){assert.ok(!saved.has(block.id));saved.set(block.id,block);}};
+ const initial=await storage.blocks({data},true);
+ const first=storage.writeBlocks(store,initial);await Promise.resolve();
+ assert.equal(saved.size,3);
+ data.tracks[512].title='Updated';
+ const second=storage.writeBlocks(store,await storage.blocks({data},true));await Promise.resolve();
+ assert.equal(saved.size,4);
+ assert.equal(storage.restore(first.map(id=>saved.get(id))).data.tracks[512].title,undefined);
+ assert.equal(storage.restore(second.map(id=>saved.get(id))).data.tracks[512].title,'Updated');
+ storage.open=()=>assert.fail('no transaction needed');
+ await storage.append({data},()=>false);
+ storage.savedIds=second;await storage.append({data});
+});
+test('concurrent requests for an artist share the same fetch until the revision changes',async()=>{
+ const client=new Client(null,{});client.accountId='a';client.overlayRevision='1';
+ let calls=0;client.request=async()=>({index:++calls});
+ const [a,b]=await Promise.all([client.profile('one'),client.profile('one')]);
+ assert.equal(a,b);assert.equal(calls,1);assert.equal(await client.profile('one'),a);
+ client.overlayRevision='2';assert.notEqual(await client.profile('one'),a);assert.equal(calls,2);
+});
+test('playlist player defers other tabs, shares pending calls and ignores stale lyrics',async()=>{
+ const src=uiSource('listening.js'),calls=[],pending={};
+ const item=id=>({id,album:{id:'record'},artists:[{id:'artist'}]});
+ const ctx={player:{item:item('one'),playlist:{id:'test'}},rwBig:{open:true},rwBigTab:'tracks',rwBigKey:'',
+   rwBigContent(){},rwRefreshBigMetadata(){},rwRegisterAlbum:async()=>{},setTimeout(){},
+   call(key,{id}){calls.push(key);return new Promise(resolve=>pending[id]=resolve);}};
+ require('node:vm').runInNewContext(src.slice(src.indexOf('  let rwBigRequests='),src.indexOf('  function rwBigContent()')),ctx);
+ await ctx.rwLoadBig();assert.deepEqual(calls,[]);
+ ctx.rwBigTab='lyrics';await ctx.rwLoadBig();await ctx.rwLoadBig();assert.deepEqual(calls,['lyrics']);
+ ctx.player.item=item('two');await ctx.rwLoadBig();pending.two('new');pending.one('old');
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(ctx.rwBigLyrics,'new');
+ ctx.rwBigTab='tracks';ctx.player.playlist=null;await ctx.rwLoadBig();await ctx.rwLoadBig();
+ assert.deepEqual(calls,['lyrics','lyrics','album']);
+});
+test('weekly reader runs once per edition and commits only from the service',async t=>{
+ const db=setup(t),now=Date.now();let reads=0;
+ const graphs={async read(account,mode,options){
+   reads++;assert.equal(mode,'weekly-listening');
+   const result=week.create(db,account,{...options,persist:false});
+   assert.ok(!week.saved(db,account,result.edition));
+   result.albums=[{id:'demo',name:'Studio recording'}];
+   return result;
+ }};
+ const first=await week.loadSuggestions(db,'a',{graphs,now});
+ assert.deepEqual(await week.loadSuggestions(db,'a',{graphs,now:now+1}),first);
+ assert.equal(reads,1);assert.equal(first.albums.length,1);
+});
+test('long lists release off-screen rows and remount the correct final slice',()=>{
+ const src=uiSource('listening.js'),grid={dataset:{rwWindow:'1'}},root={activeElement:null};
+ let notify;const ctx={root,rwDecorateGenreCards(){},IntersectionObserver:class{
+   constructor(fn){notify=fn;}observe(){}disconnect(){}
+ }};
+ require('node:vm').runInNewContext(src.slice(src.indexOf('  const rwWindows='),src.indexOf('  rows=function(list')),ctx);
+ const list=Array.from({length:121},(_,i)=>i);
+ const html=ctx.rwWindow(list,part=>'<b>'+part.join(',')+'</b>');
+ assert.ok(html.includes(',59</b>'));assert.ok(!html.includes(',60,'));
+ grid.children=[0,1,2].map(n=>({parentElement:grid,isConnected:true,dataset:{rwPart:String(n)},style:{},offsetHeight:1200,
+   childElementCount:n===0?1:0,contains(node){return node===this;},replaceChildren(){this.childElementCount=0;}}));
+ grid.firstElementChild=grid.children[0];
+ const observer=ctx.rwWindowObserver({querySelectorAll:()=>[grid]},null,false);
+ const [first,second,last]=grid.children;
+ assert.equal(last.style.height,'20px');
+ root.activeElement=first;notify([{target:first,isIntersecting:false}]);assert.equal(first.childElementCount,1);
+ root.activeElement=null;notify([{target:first,isIntersecting:false},{target:last,isIntersecting:true}]);
+ assert.equal(first.childElementCount,0);assert.equal(last.innerHTML,'<b>120</b>');
+ observer.disconnect();notify([{target:second,isIntersecting:true}]);assert.equal(second.innerHTML,undefined);
+});
+
+test('catalog lookup accepts guest credits without accepting other recordings',()=>{
+ const recordings=require('../backend/recordings.cjs');
+ const source={name:'Example (feat. Guest A & Guest B)',artist_name:'Main Artist'};
+ const native={id:artist(12).id,title:'Example',artist:'Main Artist, Guest A',artists:[{name:'Main Artist'},{name:'Guest A'}]};
+ assert.equal(recordings.pick(source,[native]),native);
+ for(const name of ['Example [ft. Guest A]','Example featuring Guest A','Example - feat. Guest A']){
+   assert.equal(recordings.pick({...source,name},[native]),native);
+ }
+ for(const title of ['Example (Live)','Example - Remix','Example (feat. Other)','Example (feat. Guest A) - Acoustic']){
+   assert.equal(recordings.pick(source,[{...native,title}]),null);
+ }
+ for(const other of [{artists:[{name:'Main Artist Duo'}]},{artists:[{name:'Main Artist'},{name:'Someone else'}]},
+   {playable:false},{id:'not-spotify'},{is_playable:false},{restrictions:{reason:'market'}}]){
+   assert.equal(recordings.pick(source,[{...native,...other}]),null);
+ }
+ assert.equal(recordings.pick(source,[native,{...native,id:artist(13).id}]),null);
+ assert.equal(recordings.pick({...source,isrc:'one'},[{...native,isrc:'two'}]),null);
+ assert.equal(recordings.pick({...source,duration_ms:190000},[{...native,duration:220000}]),null);
+ assert.equal(recordings.pick({name:'안녕',artist_name:'하늘'},[{...native,title:'다른',artists:[{name:'하늘'}]}]),null);
+ assert.equal(recordings.pick({name:'星',artist_name:'光'},[{...native,title:'星',artists:[{name:'月'}]}]),null);
+ assert.equal(recordings.spotifyId({uri:'spotify:artist:'+artist(1).id}),'');
+});
+test('a saved playlist suggestion recovers artwork, duration and the playable ID from its artist',t=>{
+ const db=setup(t),C=require('../backend/curation.cjs'),rec=require('../backend/recommend.cjs');
+ const main=db.ensureArtist(artist(1));
+ const original=db.track({source:'lastfm',name:'Example (feat. Guest)'},[main]);
+ const raw=db.get('SELECT * FROM tracks WHERE id=?',original);
+ C.remember(db,'a','batch','playlist:sample',[raw],'track');
+ const trackId=artist(505).id;
+ db.track({source:'spotify',id:trackId,name:'Example',duration_ms:170000,image:'https://example.invalid/test.jpg'},[main]);
+ db.track({source:'spotify',id:artist(506).id,name:'Example - Live'},[main]);
+ const resolved=C.withRecording(db,raw);
+ assert.equal(resolved.id,raw.id);assert.equal(raw.spotify_id,null);
+ assert.equal(resolved.spotify_id,trackId);
+ assert.equal(resolved.image,'https://example.invalid/test.jpg');assert.equal(resolved.duration_ms,170000);
+ assert.equal(C.historyTracks(db,'a').tracks[0].id,trackId);
+ assert.equal(C.historyTracks(db,'b').tracks.length,0);
+ assert.equal(rec.recordingKey(raw),rec.recordingKey({...raw,name:'Example'}));
+ assert.notEqual(rec.recordingKey(raw),rec.recordingKey({...raw,name:'Example - Live'}));
+ db.track({source:'spotify',id:artist(507).id,name:'Example'},[main]);
+ assert.equal(C.withRecording(db,raw).spotify_id,null);
+});
+test('playback and metadata share search, fall back to plain text and keep the source ID',async()=>{
+ const src=uiSource('product.js'),requests=[],native=artist(42).id;
+ const ctx={RealWaveRecordings:require('../backend/recordings.cjs'),rwText:x=>x,
+   async call(name,args){assert.equal(name,'search');requests.push(args.q);return {items:requests.length===1?[]:[{id:native,title:'Example',artist:'Main'}]};}};
+ require('node:vm').runInNewContext(src.slice(src.indexOf('  const rwResolvingTracks='),src.indexOf('  const rwHandle=handle;')),ctx);
+ const suggestion={id:'lastfm:example',name:'Example (feat. Guest)',artist_name:'Main'};
+ const resolve=()=>ctx.rwResolve(suggestion,'track');
+ assert.deepEqual(await Promise.all([resolve(),resolve()]),[native,native]);
+ assert.equal(await resolve(),native);assert.equal(suggestion.id,'lastfm:example');
+ assert.deepEqual(requests,['track:"Example" artist:"Main"','Main Example']);
+ await assert.rejects(ctx.rwResolve({...suggestion,spotify_id:null,artist_name:'Other'},'track'),/No reliable match/);
+});

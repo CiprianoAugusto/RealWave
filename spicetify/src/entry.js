@@ -24,7 +24,7 @@ function openRealWave(host,onLeave) {
       let restored;
       try{restored=await RealWaveStorage.latest();}catch{shell.querySelector('#progress').textContent=rwText("Cache unavailable · export a backup before closing");}
       if(disposed)return;
-      bridge=RealWaveNative.createBridge(Spicetify,{Service:RealWaveService,seed:REALWAVE_SEED,restored,persist:s=>RealWaveStorage.append(s)});
+      bridge=RealWaveNative.createBridge(Spicetify,{Service:RealWaveService,seed:REALWAVE_SEED,restored,incremental:true,persist:(s,current)=>RealWaveStorage.append(s,current)});
       if(onLeave){
         const call=bridge.call;
         bridge.call=async(action,args)=>{

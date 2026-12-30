@@ -35,6 +35,58 @@ class GraphService {
     finally{this.pending.delete(job.key);this.running=false;for(const [id,j] of this.jobs)if(this.jobs.size>32&&['complete','failed'].includes(j.status)&&id!==job.id)this.jobs.delete(id);setImmediate(()=>this.tick());}
   }
   pause(){for(const worker of this.activeWorkers||[])if(worker.mode!=='graph')worker.terminate().catch(()=>{});}
+  // One bounded reader for background recommendations, one for lightweight
+  // dashboard requests. Neither runs inside the playback service's event loop.
+  read(account,mode,options={}){
+    this.readers??=new Map();
+    const lane=['stats','overlay','metrics','summary'].includes(mode)?'library':'catalog';
+    let slot=this.readers.get(lane);
+    if(!slot){slot={jobs:new Map(),tail:Promise.resolve()};this.readers.set(lane,slot);}
+    const key=JSON.stringify([account,mode,options]);
+    if(slot.jobs.has(key))return slot.jobs.get(key);
+    if(slot.jobs.size>=16||this.closed)return Promise.reject(Error(rwText("Refresh timed out. Try again.")));
+    clearTimeout(slot.expiry);
+    const run=slot.tail.then(()=>new Promise((resolve,reject)=>{
+      if(this.closed)return reject(Error('Stopped'));
+      let w=slot.worker;
+      if(!w){
+        w=new Worker(path.join(__dirname,'graph-thread.cjs'),{workerData:{file:this.file,lane}});
+        slot.worker=w;
+        w.on('error',()=>{if(slot.worker===w)slot.worker=null;});
+        w.once('exit',()=>{if(slot.worker===w)slot.worker=null;});
+      }
+      const cleanup=()=>{
+        clearTimeout(timer);w.off('message',reply);w.off('error',fail);w.off('exit',fail);
+      };
+      const fail=()=>{
+        cleanup();if(slot.worker===w)slot.worker=null;
+        w.terminate().catch(()=>{});reject(Error(rwText("Refresh timed out. Try again.")));
+      };
+      const reply=m=>{
+        cleanup();
+        if(m.ok)resolve(m.value);else reject(Error(rwText("Could not refresh suggestions. Try again.")));
+      };
+      const timer=setTimeout(fail,this.recommendationTimeout);timer.unref();
+      w.once('message',reply);w.once('error',fail);w.once('exit',fail);
+      try{w.postMessage({mode,account,options});}catch{fail();}
+    }));
+    slot.jobs.set(key,run);
+    slot.tail=run.catch(()=>{}).finally(()=>{
+      slot.jobs.delete(key);
+      if(!slot.jobs.size&&!this.closed){
+        slot.expiry=setTimeout(()=>{
+          const w=slot.worker;slot.worker=null;w?.terminate().catch(()=>{});
+        },lane==='catalog'?90000:65000);
+        slot.expiry.unref();
+      }
+    });
+    return run;
+  }
+  close(){
+    this.closed=true;
+    for(const slot of this.readers?.values()||[]){clearTimeout(slot.expiry);slot.worker?.terminate().catch(()=>{});}
+    for(const w of this.activeWorkers||[])w.terminate().catch(()=>{});
+  }
   thread(account,options,mode='graph'){return new Promise((resolve,reject)=>{
     const worker=new Worker(path.join(__dirname,'graph-thread.cjs'),{workerData:{file:this.file,account,options,mode}});worker.mode=mode;let done=false;this.activeWorkers||=new Set();this.activeWorkers.add(worker);
     const finish=(error,value)=>{if(done)return;done=true;this.activeWorkers.delete(worker);clearTimeout(timer);worker.terminate().catch(()=>{});error?reject(error):resolve(value);};

@@ -8,18 +8,29 @@ const RealWaveStorage = {
   },
   // Versions refer to immutable blocks. Both prefixes sort before the original
   // numeric snapshots, so older readers still see their last complete export.
-  async blocks({data,cache=[]}){
+  async blocks({data,cache=[]},incremental=false){
     const {tracks={},artists={},playlists=[],...info}=data;
-    const parts=[],encoder=new TextEncoder();
+    const parts=[],encoder=new TextEncoder();let slice=Date.now();
     async function add(kind,value){
-      const bytes=encoder.encode(JSON.stringify(value));
+      if(incremental&&Date.now()-slice>=5){
+        if(globalThis.scheduler?.yield)await globalThis.scheduler.yield();
+        else await new Promise(resolve=>globalThis.setTimeout(resolve,0));
+        slice=Date.now();
+      }
+      const encoded=JSON.stringify(value),bytes=encoder.encode(encoded);
       const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
       const id='!block:'+kind+':'+Array.from(hash,n=>n.toString(16).padStart(2,'0')).join('');
-      parts.push({id,kind,value});
+      // Hold immutable bytes, not live references, while IndexedDB is busy.
+      // Only a new block has to be materialized and saved.
+      parts.push(incremental?{id,kind,encoded}:{id,kind,value});
     }
     await add('info',info);
-    for(const [kind,list,size] of [['tracks',Object.entries(tracks),512],['artists',Object.entries(artists),512],['playlists',playlists,8],['cache',cache,256]]){
-      for(let start=0;start<list.length;start+=size)await add(kind,list.slice(start,start+size));
+    for(const [kind,source,size] of [['tracks',tracks,512],['artists',artists,512],['playlists',playlists,8],['cache',cache,256]]){
+      const dict=kind==='tracks'||kind==='artists',list=dict?Object.keys(source):source;
+      for(let start=0;start<list.length;start+=size){
+        const block=list.slice(start,start+size);
+        await add(kind,dict?block.map(key=>[key,source[key]]):block);
+      }
     }
     return parts;
   },
@@ -46,7 +57,7 @@ const RealWaveStorage = {
   writeBlocks(store,parts){
     for(const part of new Map(parts.map(p=>[p.id,p])).values()){
       const exists=store.getKey(part.id);
-      exists.onsuccess=()=>{if(exists.result===undefined)store.add(part);};
+      exists.onsuccess=()=>{if(exists.result===undefined)store.add(part.encoded===undefined?part:{id:part.id,kind:part.kind,value:JSON.parse(part.encoded)});};
     }
     return parts.map(p=>p.id);
   },
@@ -67,16 +78,21 @@ const RealWaveStorage = {
       };
     });}finally{db.close();}
   },
-  async append(snapshot){
+  async append(snapshot,current=()=>true){
     const stamp=String(Date.now()).padStart(16,'0')+'-'+crypto.randomUUID();
-    const parts=await this.blocks(snapshot);
+    const parts=await this.blocks(snapshot,true);
+    // Writes that happened during a yield have already scheduled another
+    // flush. Do not publish a mixture of two revisions.
+    if(!current())return;
+    const ids=parts.map(p=>p.id);
+    if(this.savedIds?.length===ids.length&&ids.every((id,i)=>id===this.savedIds[i]))return;
     const db=await this.open();
     try{await new Promise((resolve,reject)=>{
       const tx=db.transaction('snapshots','readwrite'),store=tx.objectStore('snapshots');
       // The new version and any new blocks commit in the same transaction.
       store.add({id:'!version:'+stamp,stamp,ids:this.writeBlocks(store,parts)});
       tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);
-    });}finally{db.close();}
+    });this.savedIds=ids;}finally{db.close();}
   }
 };
 // Small append-only display snapshots, separate from the native library history.

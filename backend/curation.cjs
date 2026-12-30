@@ -2,6 +2,23 @@
 const rwText=require('../lib/language.cjs');
 
 const {randomUUID,createHash}=require('node:crypto'),{norm,parse,json}=require('./database.cjs');
+const recordings=require('./recordings.cjs');
+// Resolve old recommendation snapshots without changing their source ID,
+// evidence or ranking. Only inspect tracks linked to the same artist.
+function withRecording(db,t){
+ if(!t?.id||recordings.spotifyId(t))return t;
+ const rows=db.all(`SELECT DISTINCT candidate.* FROM track_artists original
+   JOIN track_artists related ON related.artist_id=original.artist_id
+   JOIN tracks candidate ON candidate.id=related.track_id
+   WHERE original.track_id=? AND candidate.spotify_id IS NOT NULL
+     AND candidate.id='spotify:'||candidate.spotify_id`,t.id);
+ const resolved=recordings.pick(t,rows);
+ if(!resolved)return t;
+ const value={...t,spotify_id:resolved.spotify_id};
+ for(const key of ['duration_ms','image','album_spotify_id','album_name','isrc'])
+   if(resolved[key])value[key]=resolved[key];
+ return value;
+}
 function migrate(db){db.db.exec(`
 CREATE TABLE IF NOT EXISTS curation_backfill(account_id TEXT PRIMARY KEY,at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS following_observations(id TEXT PRIMARY KEY,account_id TEXT NOT NULL,artist_id TEXT NOT NULL,followed INTEGER NOT NULL,at INTEGER NOT NULL);
@@ -41,7 +58,7 @@ function history(db,accountId,{offset=0,limit=60,through=0}={}){if(!db.get('SELE
  const boundary=through>0?through:db.get('SELECT MAX(rowid) n FROM recommendation_exposures WHERE account_id=?',accountId).n||0;
  const groups='SELECT MAX(rowid) last_id,at FROM recommendation_exposures WHERE account_id=? AND rowid<=? GROUP BY at,section,entity_type,entity_key';
  const rows=db.all('SELECT e.* FROM ('+groups+' ORDER BY at DESC,last_id DESC LIMIT ? OFFSET ?) g JOIN recommendation_exposures e ON e.rowid=g.last_id ORDER BY g.at DESC,g.last_id DESC',accountId,boundary,Math.min(100,limit),Math.max(0,offset));
- return {through:boundary,items:rows.map(r=>({...r,entity:(()=>{const raw=parse(r.payload),e={...raw,genres:genresForEntity(db,accountId,{...raw,_type:r.entity_type})};if(r.entity_type!=='track')return e;const resolution=db.get('SELECT payload FROM track_resolutions WHERE source_id=? ORDER BY rowid DESC LIMIT 1',e.id);return resolution?{...e,...parse(resolution.payload)}:e;})(),payload:undefined})),total:db.get('SELECT COUNT(*) n FROM ('+groups+')',accountId,boundary).n};}
+ return {through:boundary,items:rows.map(r=>({...r,entity:(()=>{const raw=parse(r.payload),e={...raw,genres:genresForEntity(db,accountId,{...raw,_type:r.entity_type})};if(r.entity_type!=='track')return e;const resolution=db.get('SELECT payload FROM track_resolutions WHERE source_id=? ORDER BY rowid DESC LIMIT 1',e.id);return resolution?{...e,...parse(resolution.payload),id:e.id}:withRecording(db,e);})(),payload:undefined})),total:db.get('SELECT COUNT(*) n FROM ('+groups+')',accountId,boundary).n};}
 function genresForEntity(db,accountId,entity){const ids=new Set(entity.artistIds||[]),nativeIds=(entity.artists||[]).map(a=>a.spotify_id||a.id).filter(Boolean);if(entity._type==='artist'||entity.type==='artist'){if(entity.id)ids.add(entity.id);if(entity.spotify_id)nativeIds.push(entity.spotify_id);}if(entity.source_artist_id)ids.add(entity.source_artist_id);if(entity.artist?.id)ids.add(entity.artist.id);for(const id of nativeIds){const a=db.artistByIdentifier('spotify',id);if(a){const manual=db.get('SELECT genres FROM artist_overrides WHERE account_id=? AND artist_id=? ORDER BY rowid DESC LIMIT 1',accountId,a.id);if(manual)return (parse(manual.genres)||[]).slice(0,2);ids.add(a.id);}for(const r of db.all("SELECT artist_id FROM discovery_resolutions WHERE spotify_id=? AND status='resolved'",id))ids.add(r.artist_id);}for(const r of db.all('SELECT artist_id FROM track_artists WHERE track_id=?',entity.id||''))ids.add(r.artist_id);const index=db.genreIndex(accountId),values=[...ids].flatMap(id=>(index.get(id)||[]).map(g=>g.name));return [...new Set([...values,...(entity.genres||[]).map(g=>typeof g==='string'?g:g.name)].filter(Boolean))].slice(0,2);}
 function seen(db,accountId,{section,batchId,items,resolutions=[]}){if(!section||!Array.isArray(items)||items.length>100||resolutions.length>100)throw Error(rwText("Invalid recommendation record."));for(const r of resolutions)if(r.artistId&&['resolved','already_known','ambiguous','not_found'].includes(r.status))db.run('INSERT INTO discovery_resolutions VALUES(?,?,?,?) ON CONFLICT(artist_id) DO UPDATE SET spotify_id=COALESCE(excluded.spotify_id,discovery_resolutions.spotify_id),status=excluded.status,at=excluded.at',r.artistId,r.spotifyId||null,r.status,Date.now());for(const r of resolutions){const native=r.nativeArtist;if(r.status==='resolved'&&native?.id===r.spotifyId&&typeof native.name==='string'&&norm(native.name)===db.get('SELECT name_key FROM artists WHERE id=?',r.artistId)?.name_key){const photo=require('./database.cjs').imageUrl(native.images?.[0]);if(photo){db.run('UPDATE artists SET image=? WHERE id=?',photo,r.artistId);}db.raw('spotify',r.artistId,'verified-identity','spotify:artist:'+r.spotifyId,{id:r.spotifyId,name:native.name,images:native.images||[]},7*86400000);}}const enriched=items.map(e=>({...e,genres:genresForEntity(db,accountId,e)}));remember(db,accountId,batchId||randomUUID(),section,enriched,section==='surprise'?'track':undefined);return {ok:true,items:enriched};}
 function surprise(db,accountId,seed){const {buildModel}=require('./recommend.cjs'),m=buildModel(db,accountId),heard=new Set([...m.members,...m.lastPlayed.keys()]),knownSpotify=new Set([...heard].map(id=>m.byId.get(id)?.spotify_id).filter(Boolean)),seedIds=(seed?.artists||[]).map(a=>db.artist(a.id)?.id).filter(Boolean),seedGenres=new Set(seedIds.flatMap(id=>m.genres.get(id)||[]));const batchId=randomUUID();if(seed&&!seedGenres.size)return {batchId,artists:[],tracks:[],knownArtists:[...heard],warming:true,seedPending:true,seenTrackKeys:[],avoidTrackKeys:[]};
@@ -52,8 +69,16 @@ function surprise(db,accountId,seed){const {buildModel}=require('./recommend.cjs
 }
 function metadata(db,accountId,{sourceId,track}){if(!sourceId||!track?.id||!track.name&&!track.title)throw Error(rwText("Invalid track metadata."));const native={...track,spotify_id:track.spotify_id||track.id,source:'spotify'};const artists=(track.artists||[]).filter(a=>a.id&&a.name).map(a=>db.ensureArtist(a));const canonicalId=db.track(native,artists);const value=db.get('SELECT * FROM tracks WHERE id=?',canonicalId);db.run('INSERT INTO track_resolutions VALUES(?,?,?,?)',randomUUID(),sourceId,json(value),Date.now());db.raw('spotify',sourceId,'track','spotify:track:'+value.spotify_id,track,7*86400000,1);if(db.get('SELECT id FROM tracks WHERE id=?',sourceId))db.run('UPDATE tracks SET spotify_id=?,album_name=COALESCE(?,album_name),album_spotify_id=COALESCE(?,album_spotify_id),duration_ms=COALESCE(?,duration_ms),image=COALESCE(?,image),isrc=COALESCE(?,isrc) WHERE id=?',value.spotify_id,value.album_name,value.album_spotify_id,value.duration_ms||null,value.image,value.isrc,sourceId);return {...value,genreOverride:artists.some(a=>!!db.get('SELECT id FROM artist_overrides WHERE account_id=? AND artist_id=? LIMIT 1',accountId,a.id)),genres:genresForEntity(db,accountId,{...value,id:sourceId,artists:native.artists})};}
 function historyTracks(db,accountId){
- const rows=db.all("SELECT payload FROM recommendation_exposures WHERE account_id=? AND entity_type='track' ORDER BY at DESC,rowid DESC",accountId),unique=new Map(),unavailable=new Set(),valid=require('./identity.cjs').nativeId;
- for(const row of rows){const raw=parse(row.payload);if(!raw)continue;const resolution=db.get('SELECT payload FROM track_resolutions WHERE source_id=? ORDER BY rowid DESC LIMIT 1',raw.id||''),t={...raw,...(parse(resolution?.payload)||{})},id=valid(t.spotify_id)||valid(t.id)||valid(t.uri?.split(':').at(-1));if(!id){unavailable.add(canonical(t));continue;}const key=t.isrc||id;if(!unique.has(key))unique.set(key,{id,spotify_id:id,name:t.title||t.name,artist_name:t.artist_name||t.artist,duration_ms:t.duration_ms||t.duration,image:t.image,uri:'spotify:track:'+id});}
+ const rows=db.all("SELECT payload FROM recommendation_exposures WHERE account_id=? AND entity_type='track' ORDER BY at DESC,rowid DESC",accountId),unique=new Map(),unavailable=new Set(),resolutionCache=new Map();
+ for(const row of rows){const raw=parse(row.payload);if(!raw)continue;let t=raw;
+   if(!recordings.spotifyId(raw)&&raw.id){
+     if(!resolutionCache.has(raw.id)){
+       const row=db.get('SELECT payload FROM track_resolutions WHERE source_id=? ORDER BY rowid DESC LIMIT 1',raw.id);
+       resolutionCache.set(raw.id,row?{...raw,...parse(row.payload)}:withRecording(db,raw));
+     }
+     t=resolutionCache.get(raw.id);
+   }
+   const id=recordings.spotifyId(t);if(!id){unavailable.add(canonical(t));continue;}const key=t.isrc||id;if(!unique.has(key))unique.set(key,{id,spotify_id:id,name:t.title||t.name,artist_name:t.artist_name||t.artist,duration_ms:t.duration_ms||t.duration,image:t.image,uri:'spotify:track:'+id});}
  return {tracks:[...unique.values()],total:unique.size,unavailable:unavailable.size};
 }
-module.exports={historyTracks,migrate,following,remember,rememberFeed,rememberPlaylist,history,seen,surprise,metadata,keys,canonical,genresForEntity};
+module.exports={withRecording,historyTracks,migrate,following,remember,rememberFeed,rememberPlaylist,history,seen,surprise,metadata,keys,canonical,genresForEntity};

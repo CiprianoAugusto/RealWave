@@ -26,6 +26,10 @@
     for(const id of timers)globalThis.clearTimeout(id);
     for(const id of intervals)globalThis.clearInterval(id);
     for(const [type,fn,opts] of listeners)root.removeEventListener(type,fn,opts);
+    realDocument.removeEventListener('keydown',rwDialogKeys,true);
+    rwArtworkDisposed=true;
+    for(const url of rwArtworkUrls.values())globalThis.URL.revokeObjectURL(url);
+    rwArtworkUrls.clear();
     localAudio.pause();localContext?.close();
     if($('#dialog').open)$('#dialog').close();
   };

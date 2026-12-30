@@ -3,7 +3,6 @@
   const rwFallbackSvg=RealWaveBrand.disc(true);
   const rwFallbackArt='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(rwFallbackSvg),rwImageV6=image;
   image=(src,alt='')=>{if(!src||/2a96cbd8b46e442fc41c2b86b821562f|default[_-]?(?:artist|album)/i.test(src))return `<img class="rw-placeholder-art" src="${rwFallbackArt}" alt="${E(alt)}" loading="lazy">`;return rwImageV6(src,alt).replace('data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=',rwFallbackArt);};
-  const rwArtworkImageV6=rwArtworkImage;rwArtworkImage=async img=>{img.addEventListener('error',()=>{img.src=rwFallbackArt;img.classList.add('rw-placeholder-art');},{once:true});return rwArtworkImageV6(img);};
   const rwArtistCardsV6=rwArtistCards;rwArtistCards=(artists,limit=Infinity)=>rwArtistCardsV6(artists,limit);
   const rwFollowed=a=>!!(rwData?.overlay?.[a.id]?.followed??a.followed);
   function rwCountryMatchesArtist(a){if(!rwCountry)return true;const c=rwData?.overlay?.[a.id]?.country||a.country||'';return rwCountry==='unknown'?!c:c===rwCountry;}

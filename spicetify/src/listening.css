@@ -7,3 +7,10 @@ dialog.rw-big-player{inset:0;max-width:none!important;max-height:none!important;
 @media(max-width:700px){dialog.rw-big-player{overflow:auto;padding:45px 20px 100px}.rw-big-layout{height:auto;grid-template-columns:1fr}.rw-big-cover-column{gap:16px}.rw-tilt-cover{width:min(75vw,350px)}.rw-big-details{overflow:visible;min-height:300px}.rw-big-transport{position:fixed;background:#15251a;left:0;right:0;bottom:0;padding:10px;gap:10px}.rw-metric-grid strong{font-size:30px}.rw-metric-grid span{font-size:12px}.rw-plan-item{flex-wrap:wrap}.rw-dashboard .section-head{gap:10px;flex-wrap:wrap}.rw-banner h2{font-size:22px}.rw-banner-new h3{font-size:16px}}
 
 .rw-big-heading>button{display:block;margin-left:auto;margin-right:auto}.rw-big-heading>button:first-child{color:var(--text)}.rw-banner .rw-record{transform:rotate(0deg)}
+
+#dialog[aria-modal=true]{position:fixed;inset:0;margin:auto}
+#rwBigPlayer[aria-modal=true]{position:fixed}
+.rw-dialog-shade:not([hidden]){position:fixed;inset:0;background:#000a;z-index:2002}
+[data-rw-part]{display:flow-root;overflow-anchor:auto}
+[data-rw-part]+[data-rw-part] .grid{padding-top:16px}
+[data-rw-part]+[data-rw-part] .track-table thead{display:none}

@@ -211,3 +211,15 @@ test('personal feedback credits only subsequent plays, follows and active saves 
  assert.equal(R.buildModel(db,'other',now).tasteProfile.diagnostics.feedback.suggestions,0);
  assert.equal(R.buildModel(db,account,now+91*R.DAY).tasteProfile.diagnostics.feedback.influence,0);
 });
+
+test('background taste reuse expires and invalidates on saves and changes of account',t=>{
+ const {db,tag}=setup(t,snapshot);tag(1,'pagode');tag(2,'kpop');
+ db.reuseModels=true;const now=Date.now(),model=R.buildModel(db,account,now);
+ assert.equal(R.buildModel(db,account,now+100),model);
+ db.run('INSERT INTO listening_items VALUES(?,?,?,?,?,?,?,?)','save',1,account,'recommendations',
+    JSON.stringify({type:'track',id:artist(101).id,artistId:artist(1).id}),'planned','',now+200);
+ const updated=R.buildModel(db,account,now+300);
+ assert.notEqual(updated,model);
+ assert.notEqual(R.buildModel(db,account,now+91000),updated);
+ assert.equal(R.buildModel(db,'other',now+91001).taste.size,0);
+});

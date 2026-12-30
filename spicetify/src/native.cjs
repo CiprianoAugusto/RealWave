@@ -240,7 +240,7 @@ function createTransport(sp, {cache, getData, notify, now=Date.now}) {
   return {api,all,request,need,cache,artistView,artistDiscography,loadToken:()=>sp.Platform?.UserAPI ? {scope:''}:null,status:()=>({blocked:retryAt>now(),retryAt:retryAt || null}),playerState};
 }
 
-function createBridge(sp, {Service, seed={}, restored, persist=()=>{}, now=Date.now}={}) {
+function createBridge(sp, {Service, seed={}, restored, persist=()=>{}, incremental=false, now=Date.now}={}) {
   const {_metadata:seedMetadata,...initial}=structuredClone(restored?.data || seed);
   let data={schema:2,tracks:{},likedIds:[],artists:{},albums:[],playlists:[],collections:[],folders:[],topArtists:[],topTracks:[],recent:[],audit:[],operations:[],...initial};
   const fillMissing=(value,known)=>{for(const [k,v] of Object.entries(known || {}))if((value[k]==null || value[k]==='' || k==='duration'&&value[k]===0) && v!=null && v!=='')value[k]=v;return value;};
@@ -250,8 +250,37 @@ function createBridge(sp, {Service, seed={}, restored, persist=()=>{}, now=Date.
   for(const e of restored?.cache || seed._metadata || [])cache.entries.set(e.key,e);
   function notify(event){for(const fn of listeners)fn(event);}
   let saving=Promise.resolve(),saveTimer=null,dirty=false;
-  const flush=()=>{if(saveTimer!=null){clearTimeout(saveTimer);saveTimer=null;}if(!dirty)return saving;dirty=false;const snapshot=structuredClone({data,cache:[...cache.entries.values()].filter(e=>!e.key.startsWith('native:')||e.expires>now()&&!/[?&](rwSync|rwScan|refresh)=/.test(e.key))});saving=saving.then(()=>persist(snapshot)).catch(()=>{dirty=true;notify({type:'error',message:rwText("Unable to save cache. Export a backup before closing.")});});return saving;};
-  const store={get data(){return data;},save(){dirty=true;if(saveTimer==null)saveTimer=setTimeout(flush,8000);notify({type:'state'});}};
+  let generation=0;
+  function scheduleSave(){
+    dirty=true;generation++;
+    if(saveTimer==null)saveTimer=setTimeout(flush,8000);
+  }
+  function flush(){
+    if(saveTimer!=null){clearTimeout(saveTimer);saveTimer=null;}
+    if(!dirty)return saving;
+    dirty=false;
+    saving=saving.then(async()=>{
+      const revision=generation;
+      const entries=[...cache.entries.values()].filter(e=>!e.key.startsWith('native:')||e.expires>now()&&!/[?&](rwSync|rwScan|refresh)=/.test(e.key));
+      const snapshot={data,cache:entries};
+      // The installed store encodes small immutable blocks. Custom persistence
+      // callbacks still receive an independent snapshot as before.
+      if(incremental)await persist(snapshot,()=>revision===generation);
+      else await persist(structuredClone(snapshot));
+    }).catch(()=>{
+      dirty=true;
+      notify({type:'error',message:rwText("Unable to save cache. Export a backup before closing.")});
+    });
+    return saving;
+  }
+  let notifyQueued=false;
+  const store={notifiesState:true,get data(){return data;},save(){
+    scheduleSave();
+    if(!notifyQueued){
+      notifyQueued=true;
+      queueMicrotask(()=>{notifyQueued=false;notify({type:'state'});});
+    }
+  }};
   const transport=createTransport(sp,{cache,getData:()=>data,notify,now});
   const service=new Service(store,transport,notify);
   const merge=service.merge.bind(service);
@@ -416,7 +445,7 @@ function createBridge(sp, {Service, seed={}, restored, persist=()=>{}, now=Date.
             next:rows.length&&(Number.isFinite(total)?end<total:rows.length===limit)?end:null};
           break;
         }
-        case 'discography':value=await transport.artistDiscography(args.id);service.checkpoint();break;
+        case 'discography':value=await transport.artistDiscography(args.id);scheduleSave();break;
         case 'scanPlaylist':{const p=data.playlists.find(p=>p.id===args.id);if(!p)throw Error(rwText("Playlist not found."));const result=await transport.all('/playlists/'+p.id+'/items?limit=200&rwScan='+(args.scanId||'current'));const tracks=result.map(x=>service.merge(x.track)).filter(Boolean).map(id=>data.tracks[id]);p.items=tracks.map(t=>({id:t.id}));p.loaded=true;p.access='ok';p.syncedAt=now();service.checkpoint();value={playlist:p,tracks};break;}
         case 'finishScan':service.checkpoint();await flush();value=true;break;
         case 'playTarget':{
@@ -500,7 +529,7 @@ function createBridge(sp, {Service, seed={}, restored, persist=()=>{}, now=Date.
     }catch(e){if(e.status===429)store.save();return {ok:false,error:e.message,status:e.status,reason:e.reason,retryAt:e.retryAt};}
   }
   const onPlayback=()=>notify({type:'playback',state:transport.playerState()});
-  const events=['songchange','onplaypause','onprogress','volumechange'];
+  const events=['songchange','onplaypause','volumechange'];
   for(const name of events)sp.Player?.addEventListener?.(name,onPlayback);
   return {call,emit:notify,onEvent(fn){listeners.add(fn);return()=>listeners.delete(fn);},connect:async()=>({ok:true}),snapshot:()=>structuredClone({data,cache:[...cache.entries.values()]}),flush,destroy(){flush();for(const name of events)sp.Player?.removeEventListener?.(name,onPlayback);listeners.clear();},transport,service};
 }

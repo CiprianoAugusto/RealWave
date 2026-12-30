@@ -12,7 +12,7 @@ function includeLiveMetadata(db,entity,albums){
  return albums.map(a=>live.has(plan.titleKey(a.name))?{...a,live:true}:a);
 }
 function saved(db,account,week=boundaries(Date.now()).week){return parse(db.get('SELECT payload FROM discovery_frozen WHERE account_id=? AND run_id=? AND section=?',account,String(week),SECTION)?.payload);}
-function create(db,account,{feed=null,now=Date.now()}={}){
+function create(db,account,{feed=null,now=Date.now(),persist=true}={}){
  const week=boundaries(now).week,run=require('./renewal.cjs').latest(db,account);
  const edition=run?.created_at??week,old=saved(db,account,edition);if(old)return old;
  if(feed&&feed.createdAt<edition)feed=null;
@@ -35,9 +35,31 @@ function create(db,account,{feed=null,now=Date.now()}={}){
  const value={weekStart:week,edition,createdAt:now,discographies:pick(discographies,8),
    albums:pick(plan.visibleAlbums(albums,showLive(db,account)),8),
    genres:pick(genres.map(g=>({...g,genres:[g.name],referenceScores:{[g.name]:Math.max(0,...g.artists.flatMap(a=>Object.values(a.referenceScores||{})))}})),6)};
- if(discographies.length||albums.length||genres.length)db.run('INSERT INTO discovery_frozen VALUES(?,?,?,?) ON CONFLICT DO NOTHING',account,String(edition),SECTION,json(value));return value;
+ if(persist)freeze(db,account,value);
+ return value;
 }
-function suggestions(db,account,{ai,now=Date.now()}={}){const raw=create(db,account,{feed:ai?.savedFeed?.(account),now}),value={...raw,albums:plan.visibleAlbums(raw.albums,showLive(db,account))},items=[...value.discographies,...value.albums,...value.genres];if(ai?.enabled(account)&&items.length)ai.queue(account,'weeklyPlan',String(value.edition??value.weekStart),null,6,SECTION);const review=require('./curator-v11.cjs').result(db,account,'weeklyPlan',String(value.edition??value.weekStart)),reasons=new Map((review?.picks||[]).map(p=>[p.id,p.reason]));return {...value,...Object.fromEntries(['discographies','albums','genres'].map(k=>[k,value[k].map(a=>({...a,reason:reasons.get(a.key)||a.reason,curated:!!reasons.get(a.key)}))])),curationPending:!!ai?.enabled(account)&&!review};}
+function freeze(db,account,value){
+ if(value.discographies.length||value.albums.length||value.genres.length)
+   db.run('INSERT INTO discovery_frozen VALUES(?,?,?,?) ON CONFLICT DO NOTHING',account,String(value.edition),SECTION,json(value));
+}
+// Only the service commits the first complete selection for this edition.
+// The user can still navigate while the read worker ranks the candidates.
+async function loadSuggestions(db,account,{ai,graphs,now=Date.now()}={}){
+ if(!graphs?.read)return suggestions(db,account,{ai,now});
+ const current=()=>require('./renewal.cjs').latest(db,account)?.created_at??boundaries(now).week;
+ for(let attempt=0;attempt<2;attempt++){
+   const edition=current(),cached=saved(db,account,edition);
+   if(cached)return suggestions(db,account,{ai,now,raw:cached});
+   const source=ai?.savedFeed?.(account);
+   const feed=source&&{createdAt:source.createdAt,worthy:source.worthy,newReleases:source.newReleases,highlights:source.highlights};
+   const result=await graphs.read(account,'weekly-listening',{feed,now});
+   if(result.edition!==current())continue;
+   freeze(db,account,result);
+   return suggestions(db,account,{ai,now,raw:saved(db,account,result.edition)||result});
+ }
+ throw Error(rwText("Refresh timed out. Try again."));
+}
+function suggestions(db,account,{ai,now=Date.now(),raw=create(db,account,{feed:ai?.savedFeed?.(account),now})}={}){const value={...raw,albums:plan.visibleAlbums(raw.albums,showLive(db,account))},items=[...value.discographies,...value.albums,...value.genres];if(ai?.enabled(account)&&items.length)ai.queue(account,'weeklyPlan',String(value.edition??value.weekStart),null,6,SECTION);const review=require('./curator-v11.cjs').result(db,account,'weeklyPlan',String(value.edition??value.weekStart)),reasons=new Map((review?.picks||[]).map(p=>[p.id,p.reason]));return {...value,...Object.fromEntries(['discographies','albums','genres'].map(k=>[k,value[k].map(a=>({...a,reason:reasons.get(a.key)||a.reason,curated:!!reasons.get(a.key)}))])),curationPending:!!ai?.enabled(account)&&!review};}
 function prepare(db,entity,albums,kind){const artist=kind==='discography'?db.get('SELECT id FROM artists WHERE spotify_id=?',entity.spotify_id||entity.id):null,known=artist?db.all("SELECT name,release_date FROM albums WHERE artist_id=? AND primary_type='album' AND mbid IS NOT NULL",artist.id):[];return plan.validate(albums.map(a=>{const matches=known.filter(k=>plan.titleKey(k.name)===plan.titleKey(a.name)&&/^\d{4}/.test(k.release_date||'')).sort((x,y)=>x.release_date.localeCompare(y.release_date)),original=matches[0]?.release_date;return {...a,...(original&&original<a.release_date?{chronology_date:original,chronology_source:'MusicBrainz'}:{})};}),{chronological:kind==='discography'});}
 function saveTarget(db,{accountId,kind,entity,albums},now=Date.now()){
  if(!db.get('SELECT id FROM accounts WHERE id=?',accountId)||!['discography','album','genre','track'].includes(kind)||!entity?.name)throw Error(rwText("Invalid goal."));
@@ -64,4 +86,4 @@ function detail(db,account,id,{summary=false,now=Date.now()}={}){
  return {id:row.id,hiddenAlbums:full.length-albums.length+(entity.deferredLive?1:0),needsCatalog:!!(show&&entity.deferredLive),showLiveAlbums:show,weekStart:row.week,kind:row.kind,entity,...progress,...(show&&entity.deferredLive?{complete:false}:{}),albumIds:albums.map(a=>a.id),...(!summary?{catalog:albums,heard,sessions}:{})};
 }
 function targets(db,account,now=Date.now()){return db.all('SELECT id FROM weekly_targets WHERE account_id=? AND week=? ORDER BY at',account,boundaries(now).week).map(r=>detail(db,account,r.id,{summary:true,now}));}
-module.exports={showLive,includeLiveMetadata,saved,create,suggestions,prepare,saveTarget,detail,targets};
+module.exports={showLive,includeLiveMetadata,saved,create,suggestions,loadSuggestions,prepare,saveTarget,detail,targets};

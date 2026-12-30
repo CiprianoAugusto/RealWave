@@ -187,7 +187,26 @@ class Database {
       ORDER BY a.name COLLATE NOCASE`,accountId,sync.id,sync.started_at);
   }
   overlay(accountId){const index=this.genreIndex(accountId),manual=new Set(this.all('SELECT DISTINCT artist_id FROM artist_overrides WHERE account_id=?',accountId).map(r=>r.artist_id));return Object.fromEntries(this.libraryArtists(accountId).filter(a=>a.spotify_id).map(a=>[a.spotify_id,{id:a.id,name:a.name,mbid:a.mbid,image:a.image,genres:(index.get(a.id)||[]).map(g=>g.name),genreOverride:manual.has(a.id),listeners:a.listeners,country:require('./discovery.cjs').countryName(a.country),followed:!!a.followed}]));}
-  artist(id,accountId){const a=this.get('SELECT * FROM artists WHERE id=? OR spotify_id=? OR mbid=? LIMIT 1',id,id,id);if(!a)return null;return {...a,followed:accountId?this.libraryArtists(accountId).some(x=>x.id===a.id&&x.followed):undefined,genres:this.genres(a.id,accountId),genreOverride:!!accountId&&!!this.get('SELECT 1 n FROM artist_overrides WHERE account_id=? AND artist_id=?',accountId,a.id),identifiers:this.all('SELECT source,value,confidence FROM identifiers WHERE artist_id=?',a.id),sources:this.all('SELECT source,kind,url,confidence,MAX(fetched_at) fetchedAt FROM source_records WHERE entity_id=? GROUP BY source,kind',a.id),similar:this.all('SELECT a.*,MAX(s.weight) similarity FROM similarities s JOIN artists a ON a.id=s.target_id WHERE s.artist_id=? GROUP BY a.id ORDER BY similarity DESC LIMIT 20',a.id),albums:this.all('SELECT * FROM albums WHERE artist_id=? ORDER BY release_date DESC',a.id),topTracks:this.all('SELECT t.* FROM tracks t JOIN track_artists ta ON ta.track_id=t.id WHERE ta.artist_id=? AND t.popularity_rank IS NOT NULL ORDER BY t.popularity_rank LIMIT 3',a.id)};}
+  followsArtist(account,id){
+    const sync=this.activeSync(account);
+    if(!sync)return false;
+    const row=this.get(`SELECT COALESCE((SELECT f.followed FROM following_observations f
+        WHERE f.account_id=? AND f.artist_id=? AND f.at>=? ORDER BY f.rowid DESC LIMIT 1),
+        MAX(relation='followed')) AS followed
+      FROM memberships INDEXED BY membership_sync
+      WHERE account_id=? AND sync_id=? AND artist_id=? GROUP BY artist_id`,
+      account,id,sync.started_at,account,sync.id,id);
+    return !!row?.followed;
+  }
+  artist(id,accountId){
+    const a=this.get('SELECT * FROM artists WHERE id=?',id)||
+      this.get('SELECT * FROM artists WHERE spotify_id=? LIMIT 1',id)||
+      this.get('SELECT * FROM artists WHERE mbid=? LIMIT 1',id);
+    if(!a)return null;
+    const override=accountId&&this.get('SELECT genres FROM artist_overrides WHERE account_id=? AND artist_id=? ORDER BY rowid DESC LIMIT 1',accountId,a.id);
+    const genres=override?(parse(override.genres)||[]).map(name=>({artist_id:a.id,name,name_key:norm(name),weight:1,sources:1,manual:true})):
+      (this.genreRows([a.id]).get(a.id)||[]);
+    return {...a,followed:accountId?this.followsArtist(accountId,a.id):undefined,genres,genreOverride:!!override,identifiers:this.all('SELECT source,value,confidence FROM identifiers WHERE artist_id=?',a.id),sources:this.all('SELECT source,kind,url,confidence,MAX(fetched_at) fetchedAt FROM source_records WHERE entity_id=? GROUP BY source,kind',a.id),similar:this.all('SELECT a.*,MAX(s.weight) similarity FROM similarities s JOIN artists a ON a.id=s.target_id WHERE s.artist_id=? GROUP BY a.id ORDER BY similarity DESC LIMIT 20',a.id),albums:this.all('SELECT * FROM albums WHERE artist_id=? ORDER BY release_date DESC',a.id),topTracks:this.all('SELECT t.* FROM tracks t JOIN track_artists ta ON ta.track_id=t.id WHERE ta.artist_id=? AND t.popularity_rank IS NOT NULL ORDER BY t.popularity_rank LIMIT 3',a.id)};}
   enqueue(source,kind,entityId,payload={},priority=10,period=30*86400000){
     if(['listenbrainz','labs'].includes(source)){
       const pending=this.get("SELECT id,priority FROM jobs WHERE source=? AND kind=? AND entity_id=? AND payload=? AND status IN ('pending','running','retry','waiting_key') LIMIT 1",source,kind,entityId,json(payload));

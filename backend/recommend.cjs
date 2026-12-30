@@ -7,7 +7,9 @@ const DAY=86400000,VERSION='realwave-graph-12';
 const renewal=require('./renewal.cjs');
 const selection=require('./selection.cjs');
 const sum=a=>a.reduce((n,v)=>n+v,0);
-const recordingKey=t=>t.isrc || norm(t.name).replace(/\b(remastered?|remaster)\s*\d*/g,'').trim()+'|'+norm(t.artist_name);
+const {split:recordingTitle}=require('./recordings.cjs');
+const titleKey=t=>norm(/\b(?:feat(?:uring)?|ft)\b/i.test(t.name||'')?recordingTitle(t).base:t.name);
+const recordingKey=t=>t.isrc || titleKey(t).replace(/\b(remastered?|remaster)\s*\d*/g,'').trim()+'|'+norm(t.artist_name);
 function overlap(a,b){const aa=new Set(a||[]),bb=new Set(b||[]);if(!aa.size||!bb.size)return 0;return [...aa].filter(x=>bb.has(x)).length/Math.sqrt(aa.size*bb.size);}
 function dateInWindow(value,from,to){if(!/^\d{4}-\d{2}-\d{2}$/.test(value||''))return false;const t=Date.parse(value+'T00:00:00Z');return Number.isFinite(t)&&t>=from&&t<=to;}
 function diverse(list,limit=12,key=x=>x.spotify_id||x.id){const out=[],seen=new Set();for(const item of list){const k=key(item);if(seen.has(k))continue;seen.add(k);out.push(item);if(out.length===limit)break;}return out;}
@@ -89,7 +91,24 @@ function referenceModel(db,profile,artists,byId,identify){
   }
   return {references,isReference,scores};
 }
+// Only the serial, read-only catalog worker shares a short-lived model.
+// Publishing a new edition always gets a fresh snapshot on its own worker.
 function buildModel(db,accountId,now=Date.now()){
+  if(!db.reuseModels)return computeModel(db,accountId,now);
+  const revision=JSON.stringify([accountId,db.libraryRevision(accountId),
+    require('./preferences.cjs').read(db,accountId).revision,
+    db.get('SELECT MAX(rowid) n FROM listening_items WHERE account_id=?',accountId).n,
+    db.get('SELECT MAX(rowid) n FROM listening_events WHERE account_id=? AND listened_ms>=30000',accountId).n,
+    db.get('SELECT MAX(rowid) n FROM followed_events WHERE account_id=?',accountId).n,
+    renewal.latest(db,accountId)?.id]);
+  const cached=db.cachedModel;
+  if(cached?.revision===revision&&now>=cached.at&&now-cached.at<90000)return cached.model;
+  db.cachedModel=null;
+  const model=computeModel(db,accountId,now);
+  db.cachedModel={model,revision,at:now};
+  return model;
+}
+function computeModel(db,accountId,now){
   const library=db.followedArtists(accountId),members=new Set(library.map(a=>a.id));
   const fields='a.id,a.name,a.name_key,a.spotify_id,a.mbid,a.country,a.image,a.listeners,a.debut_date,a.discography_complete,a.identity_confidence,a.updated_at';
   const rows=db.all(`SELECT ${fields} FROM artists a JOIN (SELECT DISTINCT artist_id FROM artist_genres WHERE kind='genre' UNION SELECT target_id FROM similarities UNION SELECT artist_id FROM similarities UNION SELECT artist_id FROM artist_overrides WHERE account_id=?) g ON g.artist_id=a.id`,accountId),byId=new Map([...rows,...library].map(a=>[a.id,a])),artists=[...byId.values()];
@@ -125,15 +144,15 @@ function trackReference(track,model){
 function playlistRecommendations(db,accountId,playlistId,model,limit=8){
   const playlist=db.get('SELECT * FROM playlists WHERE account_id=? AND (spotify_id=? OR id=?)',accountId,playlistId,playlistId);if(!playlist||playlist.owner_id!==accountId)return null;
   const items=db.all(`SELECT t.* FROM playlist_items p JOIN tracks t ON t.id=p.track_id WHERE p.playlist_id=? AND p.sync_id=(SELECT p2.sync_id FROM playlist_items p2 JOIN syncs s ON s.id=p2.sync_id WHERE p2.playlist_id=? ORDER BY s.started_at DESC LIMIT 1) ORDER BY p.position`,playlist.id,playlist.id);
-  const keys=new Set(items.flatMap(t=>[recordingKey(t),norm(t.name)+'|'+norm(t.artist_name)])),seedIds=new Set(items.map(t=>t.id)),artists=new Map(),genreWeights=new Map(),titleArtists=new Map();
-  for(const t of items)for(const id of model.trackArtists.get(t.id)||[]){artists.set(id,(artists.get(id)||0)+1);for(const g of (model.genres.get(id)||[]).map(require('./taste.cjs').canonical))genreWeights.set(g,(genreWeights.get(g)||0)+1);if(!titleArtists.has(norm(t.name)))titleArtists.set(norm(t.name),new Set());titleArtists.get(norm(t.name)).add(id);}
+  const keys=new Set(items.flatMap(t=>[recordingKey(t),titleKey(t)+'|'+norm(t.artist_name)])),seedIds=new Set(items.map(t=>t.id)),artists=new Map(),genreWeights=new Map(),titleArtists=new Map();
+  for(const t of items)for(const id of model.trackArtists.get(t.id)||[]){artists.set(id,(artists.get(id)||0)+1);for(const g of (model.genres.get(id)||[]).map(require('./taste.cjs').canonical))genreWeights.set(g,(genreWeights.get(g)||0)+1);if(!titleArtists.has(titleKey(t)))titleArtists.set(titleKey(t),new Set());titleArtists.get(titleKey(t)).add(id);}
   const topGenres=[...genreWeights.entries()].sort((a,b)=>b[1]-a[1]).slice(0,6).map(x=>x[0]);
   const brief=require('./curator-refinements.cjs').brief(db,accountId,playlist.spotify_id||playlist.id),hasIntent=!!(brief?.description||playlist.description),candidates=[];
   const contextTracks=hasIntent&&artists.size?db.all('SELECT DISTINCT t.* FROM tracks t JOIN track_artists a ON a.track_id=t.id WHERE a.artist_id IN ('+[...artists].map(()=>'?').join(',')+') ORDER BY t.listeners DESC,t.id LIMIT 3000',...[...artists.keys()]):[];
   const pool=[...new Map([...model.popularTracks,...contextTracks].map(t=>[t.id,t])).values()];
   for(const t of pool){
-    if(seedIds.has(t.id)||keys.has(recordingKey(t))||keys.has(norm(t.name)+'|'+norm(t.artist_name)))continue;
-    const ids=model.trackArtists.get(t.id)||[];if(ids.some(id=>titleArtists.get(norm(t.name))?.has(id)))continue;
+    if(seedIds.has(t.id)||keys.has(recordingKey(t))||keys.has(titleKey(t)+'|'+norm(t.artist_name)))continue;
+    const ids=model.trackArtists.get(t.id)||[];if(ids.some(id=>titleArtists.get(titleKey(t))?.has(id)))continue;
     const personal=Math.min(1,Math.max(0,...ids.map(id=>model.affinity(id))));
     const gs=[...new Set(ids.flatMap(id=>model.genres.get(id)||[]).map(require('./taste.cjs').canonical))],style=overlap(topGenres,gs),familiar=ids.some(id=>artists.has(id));
     if((!style&&!familiar)||!hasIntent&&!ids.some(id=>model.affinity(id)>0))continue;

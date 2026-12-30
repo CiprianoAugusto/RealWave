@@ -1,7 +1,7 @@
 {
   "name": "realwave-desktop",
   "productName": "RealWave",
-  "version": "0.19.0",
+  "version": "0.20.0",
   "private": true,
   "scripts": {
     "test": "node --test test/realwave.test.cjs test/personalization.test.cjs && node maintenance/listening-completion-20261121/verify.cjs",

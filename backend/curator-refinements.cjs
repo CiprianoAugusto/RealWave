@@ -29,7 +29,7 @@ function playlistRevision(db,account){
    (SELECT MAX(rowid) FROM curator_results WHERE account_id=? AND kind='playlist') review,
    (SELECT MAX(seq) FROM playlist_briefs WHERE account_id=?) brief,
    (SELECT MAX(rowid) FROM curator_activity WHERE account_id=? AND kind='playlist_add') added`,account,account,account);
- return [latest.review,latest.brief,latest.added,db.activeSync(account)?.id].join(':');
+ return ['recordings-v2',latest.review,latest.brief,latest.added,db.activeSync(account)?.id].join(':');
 }
 // A playlist has its own review lifetime. Changing discovery weights or waiting
 // for an unrelated section must not hide decisions about unchanged playlists.
@@ -65,7 +65,7 @@ function playlistGroups(db,account,local=[],only=null,{allowDescribed=false}={})
    }
    if(!group?.tracks?.length)continue;
    const used=new Set(db.all("SELECT entity_id FROM curator_activity WHERE account_id=? AND kind='playlist_add' AND context_id=?",account,pid).map(r=>r.entity_id));
-   const tracks=group.tracks.filter(t=>{
+   const tracks=group.tracks.map(t=>require('./curation.cjs').withRecording(db,t)).filter(t=>{
      const keys=[t.id,t.spotify_id,recordingKey(t)].filter(Boolean);
      if(keys.some(k=>used.has(k)))return false;
      keys.forEach(k=>used.add(k));return true;
